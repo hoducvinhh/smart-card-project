@@ -49,8 +49,8 @@ async function apiFetch<T>(path: string, options: RequestInit = {}, requireAuth 
 
   if (res.status === 401 && requireAuth) {
     clearAdminSession();
-    if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-      window.location.href = "/login";
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("smartcard:unauthorized"));
     }
   }
 

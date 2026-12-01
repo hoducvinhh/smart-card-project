@@ -33,35 +33,49 @@ export default function AdminDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [statsRes, listRes] = await Promise.all([
-        adminApi.getStats(),
-        adminApi.listCards({
-          keyword,
-          status: statusFilter,
-          includeDeleted,
-          page,
-          size: 10,
-        }),
-      ]);
-      setStats(statsRes);
-      setCards(listRes.items);
-      setTotalPages(listRes.totalPages);
-      setTotalElements(listRes.totalElements);
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : "Không thể tải danh sách thẻ.");
-    } finally {
-      setLoading(false);
-    }
+    const [statsRes, listRes] = await Promise.all([
+      adminApi.getStats(),
+      adminApi.listCards({
+        keyword,
+        status: statusFilter,
+        includeDeleted,
+        page,
+        size: 10,
+      }),
+    ]);
+    return { statsRes, listRes };
   }, [keyword, statusFilter, includeDeleted, page]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let cancelled = false;
+    loadData()
+      .then(({ statsRes, listRes }) => {
+        if (cancelled) return;
+        setStats(statsRes);
+        setCards(listRes.items);
+        setTotalPages(listRes.totalPages);
+        setTotalElements(listRes.totalElements);
+        setError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof ApiClientError ? err.message : "Không thể tải danh sách thẻ.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadData, refreshKey]);
+
+  const handleRefresh = () => {
+    setLoading(true);
+    setRefreshKey((k) => k + 1);
+  };
 
   const handleQuickAction = async (
     cardUid: string,
@@ -71,7 +85,7 @@ export default function AdminDashboardPage() {
     setError(null);
     try {
       await action();
-      await loadData();
+      handleRefresh();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Thao tác thất bại.");
     } finally {
@@ -91,7 +105,7 @@ export default function AdminDashboardPage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={loadData}
+            onClick={handleRefresh}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             <RefreshCw className="h-4 w-4" />

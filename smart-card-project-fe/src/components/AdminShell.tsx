@@ -2,24 +2,29 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { CreditCard, FileText, LayoutDashboard, LogOut, PlusCircle, ShieldCheck } from "lucide-react";
-import { clearAdminSession, getAdminToken, getAdminUser, type StoredAdminUser } from "@/lib/auth";
+import { clearAdminSession, getAdminToken, getAdminUser } from "@/lib/auth";
+
+const emptySubscribe = () => () => {};
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [user, setUser] = useState<StoredAdminUser | null>(null);
-  const [ready, setReady] = useState(false);
+  const token = useSyncExternalStore(emptySubscribe, getAdminToken, () => null);
+  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
+  const user = hydrated && token ? getAdminUser() : null;
 
   useEffect(() => {
-    const token = getAdminToken();
-    if (!token) {
+    if (hydrated && !token) {
       router.replace("/login");
-      return;
     }
-    setUser(getAdminUser());
-    setReady(true);
+  }, [hydrated, token, router]);
+
+  useEffect(() => {
+    const onUnauthorized = () => router.replace("/login");
+    window.addEventListener("smartcard:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("smartcard:unauthorized", onUnauthorized);
   }, [router]);
 
   const handleLogout = () => {
@@ -27,7 +32,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     router.replace("/login");
   };
 
-  if (!ready) {
+  if (!hydrated || !token) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
         Đang kiểm tra phiên đăng nhập...
