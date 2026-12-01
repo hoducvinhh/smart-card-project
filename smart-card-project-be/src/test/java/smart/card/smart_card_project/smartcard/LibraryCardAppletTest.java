@@ -1,0 +1,141 @@
+package smart.card.smart_card_project.smartcard;
+
+import com.licel.jcardsim.smartcardio.CardSimulator;
+import com.licel.jcardsim.smartcardio.CardTerminalSimulator;
+import com.licel.jcardsim.utils.AIDUtil;
+import javacard.framework.AID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import smart.card.smart_card_project.config.AppProperties;
+
+import javax.smartcardio.Card;
+import javax.smartcardio.CardChannel;
+import javax.smartcardio.CardTerminal;
+import javax.smartcardio.CommandAPDU;
+import javax.smartcardio.ResponseAPDU;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class LibraryCardAppletTest {
+
+    private JCardSimCardManager cardManager;
+
+    @BeforeEach
+    void setUp() {
+        AppProperties props = new AppProperties();
+        props.getCard().setMaxPinAttempts(3);
+        props.getCard().setPinLength(6);
+        cardManager = new JCardSimCardManager(props);
+    }
+
+    @Test
+    void testInstallVerifyWriteReadChangePinAndUnblockOnVirtualCard() {
+        String uid = "CARD-VIRTUAL-001";
+
+        // 1. Install applet on virtual JavaCard and initialize with PIN 123456
+        var initStatus = cardManager.installAndInitializeCard(uid, "123456", 3);
+        assertTrue(initStatus.installedOnSimulator());
+        assertEquals(0x9000, initStatus.statusWord());
+        assertEquals(3, initStatus.triesRemaining());
+        assertFalse(initStatus.blocked());
+
+        // 2. Writing before PIN verification must fail with SW=6982
+        var writeBeforePin = cardManager.writeEncryptedCardSummary(uid, "RD001|SV001|Nguyen Van A");
+        assertEquals(LibraryCardApplet.SW_PIN_REQUIRED & 0xFFFF, writeBeforePin.statusWord());
+
+        // 3. Wrong PIN decrements tries remaining (63C2)
+        var wrongPin = cardManager.verifyPin(uid, "000000");
+        assertFalse(wrongPin.success());
+        assertEquals(0x63C2, wrongPin.statusWord());
+
+        // 4. Correct PIN succeeds (9000) and resets tries to 3
+        var okPin = cardManager.verifyPin(uid, "123456");
+        assertTrue(okPin.success());
+        assertEquals(0x9000, okPin.statusWord());
+
+        var statusAfterVerify = cardManager.queryStatus(uid);
+        assertEquals(3, statusAfterVerify.triesRemaining());
+        assertTrue(statusAfterVerify.success()); // validated == true
+
+        // 5. Write and read AES-encrypted data on card EEPROM
+        String summary = "RD001|SV2024001|Nguyen Van A";
+        var writeRes = cardManager.writeEncryptedCardSummary(uid, summary);
+        assertEquals(0x9000, writeRes.statusWord());
+
+        var readRes = cardManager.readEncryptedCardSummary(uid);
+        assertEquals(0x9000, readRes.statusWord());
+        assertEquals(summary, readRes.responseData());
+
+        // 6. Change PIN -> applet re-encrypts EEPROM payload with new PIN's key
+        var changeRes = cardManager.changePin(uid, "123456", "654321");
+        assertEquals(0x9000, changeRes.statusWord());
+
+        var verifyNewPin = cardManager.verifyPin(uid, "654321");
+        assertEquals(0x9000, verifyNewPin.statusWord());
+
+        var readAfterPinChange = cardManager.readEncryptedCardSummary(uid);
+        assertEquals(0x9000, readAfterPinChange.statusWord());
+        assertEquals(summary, readAfterPinChange.responseData());
+
+        // 7. Exceed 3 wrong attempts -> card blocks (6983)
+        assertEquals(0x63C2, cardManager.verifyPin(uid, "111111").statusWord());
+        assertEquals(0x63C1, cardManager.verifyPin(uid, "111111").statusWord());
+        var locked = cardManager.verifyPin(uid, "111111");
+        assertEquals(0x6983, locked.statusWord());
+        assertTrue(locked.blocked());
+
+        // 8. Admin unblock with new PIN resets counter and clears stale ciphertext safely
+        var unblockWithNewPin = cardManager.unblockPin(uid, "246810");
+        assertEquals(0x9000, unblockWithNewPin.statusWord());
+        assertEquals(0x9000, cardManager.verifyPin(uid, "246810").statusWord());
+        var readCleared = cardManager.readEncryptedCardSummary(uid);
+        assertEquals(0x9000, readCleared.statusWord());
+        assertEquals("", readCleared.responseData());
+    }
+
+    @Test
+    void testSmartCardIoTerminalSelectAndApduFlow() throws Exception {
+        CardSimulator simulator = new CardSimulator();
+        AID aid = AIDUtil.create(JCardSimCardManager.APPLET_AID_HEX);
+        byte[] pin = "123456".getBytes(StandardCharsets.UTF_8);
+        byte[] params = new byte[3 + pin.length];
+        params[0] = 3;
+        params[1] = 6;
+        params[2] = (byte) pin.length;
+        System.arraycopy(pin, 0, params, 3, pin.length);
+
+        simulator.installApplet(aid, LibraryCardApplet.class, params, (short) 0, (byte) params.length);
+
+        CardTerminal terminal = CardTerminalSimulator.terminal(simulator, "Virtual Reader");
+        assertTrue(terminal.isCardPresent());
+        Card card = terminal.connect("*");
+        assertNotNull(card.getATR());
+
+        CardChannel channel = card.getBasicChannel();
+        ResponseAPDU selectResp = channel.transmit(new CommandAPDU(
+                0x00, 0xA4, 0x04, 0x00, HexFormat.of().parseHex(JCardSimCardManager.APPLET_AID_HEX)
+        ));
+        assertEquals(0x9000, selectResp.getSW());
+
+        ResponseAPDU verifyResp = channel.transmit(new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY, LibraryCardApplet.INS_VERIFY_PIN, 0x00, 0x00, pin
+        ));
+        assertEquals(0x9000, verifyResp.getSW());
+
+        ResponseAPDU writeResp = channel.transmit(new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY, LibraryCardApplet.INS_WRITE_DATA, 0x00, 0x00,
+                "LIB-CARD-DATA".getBytes(StandardCharsets.UTF_8)
+        ));
+        assertEquals(0x9000, writeResp.getSW());
+
+        ResponseAPDU readResp = channel.transmit(new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY, LibraryCardApplet.INS_READ_DATA, 0x00, 0x00, 256
+        ));
+        assertEquals(0x9000, readResp.getSW());
+        assertEquals("LIB-CARD-DATA", new String(readResp.getData(), StandardCharsets.UTF_8));
+
+        card.disconnect(false);
+    }
+}
