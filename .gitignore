@@ -1,0 +1,25 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+
+# Backend build
+smart-card-project-be/target/
+
+# Frontend build
+smart-card-project-fe/node_modules/
+smart-card-project-fe/.next/
+smart-card-project-fe/out/
+
+# Flutter build
+smart-card-project-mobile/build/
+smart-card-project-mobile/.dart_tool/
+smart-card-project-mobile/.flutter-plugins
+smart-card-project-mobile/.flutter-plugins-dependencies
