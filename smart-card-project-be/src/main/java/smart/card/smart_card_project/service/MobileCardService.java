@@ -17,6 +17,8 @@ import smart.card.smart_card_project.entity.SmartCard;
 import smart.card.smart_card_project.exception.ApiException;
 import smart.card.smart_card_project.repository.SmartCardRepository;
 import smart.card.smart_card_project.smartcard.JCardSimCardManager;
+import smart.card.smart_card_project.smartcard.LibraryCardApplet;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.SecretKey;
 import java.time.OffsetDateTime;
@@ -30,6 +32,7 @@ public class MobileCardService {
     private final CardCryptoSupport cryptoSupport;
     private final AuditLogService auditLogService;
     private final JCardSimCardManager jCardSimCardManager;
+    private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
     public CardStatusResponse getCardStatus(String cardUid) {
@@ -49,7 +52,7 @@ public class MobileCardService {
         SmartCard card = findCardOrThrow(cardUid);
         SecretKey dek = authenticateCardPin(card, pin, "PIN_VERIFY", clientIp);
 
-        CardProfilePayload profile = cryptoSupport.decryptProfile(card, dek);
+        CardProfilePayload profile = readOrSyncProfileFromVirtualCard(card, dek);
         String avatarBase64 = cryptoSupport.decryptAvatarBase64(card, dek);
 
         auditLogService.record(
@@ -59,7 +62,7 @@ public class MobileCardService {
                 card.getCardUid(),
                 "PIN_VERIFY_SUCCESS",
                 AuditResultStatus.SUCCESS,
-                "Cardholder verified PIN and decrypted profile",
+                "Cardholder verified PIN on jCardSim applet and decrypted EEPROM profile",
                 clientIp
         );
 
@@ -71,7 +74,7 @@ public class MobileCardService {
         SmartCard card = findCardOrThrow(cardUid);
         SecretKey dek = authenticateCardPin(card, req.pin(), "PROFILE_UPDATE_USER", clientIp);
 
-        CardProfilePayload existing = cryptoSupport.decryptProfile(card, dek);
+        CardProfilePayload existing = readOrSyncProfileFromVirtualCard(card, dek);
         CardProfilePayload updated = new CardProfilePayload(
                 existing.readerCode(),
                 req.fullName().trim(),
@@ -79,8 +82,23 @@ public class MobileCardService {
                 req.studentId().trim(),
                 req.email().trim()
         );
-        cryptoSupport.encryptProfile(card, updated, dek);
 
+        // Write updated profile onto jCardSim virtual card EEPROM first (AES-128 encrypted on card)
+        if (jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts())) {
+            jCardSimCardManager.verifyPin(card.getCardUid(), req.pin());
+            var writeRes = jCardSimCardManager.writeEncryptedCardSummary(
+                    card.getCardUid(),
+                    objectMapper.writeValueAsString(updated)
+            );
+            if (writeRes == null || writeRes.statusWord() != 0x9000) {
+                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "VIRTUAL_CARD_WRITE_FAILED",
+                        "Failed to write profile onto virtual card EEPROM");
+            }
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+            card.setEepromSyncPending(false);
+        }
+
+        cryptoSupport.encryptProfile(card, updated, dek);
         if (req.removeAvatar()) {
             cryptoSupport.clearAvatar(card);
         } else if (req.avatarBase64() != null && !req.avatarBase64().isBlank()) {
@@ -89,10 +107,6 @@ public class MobileCardService {
         }
 
         SmartCard saved = smartCardRepository.save(card);
-        jCardSimCardManager.writeEncryptedCardSummary(
-                saved.getCardUid(),
-                updated.readerCode() + "|" + updated.studentId() + "|" + updated.fullName()
-        );
         auditLogService.record(
                 saved.getId(),
                 saved.getCardUid(),
@@ -100,7 +114,7 @@ public class MobileCardService {
                 saved.getCardUid(),
                 "PROFILE_UPDATE_USER",
                 AuditResultStatus.SUCCESS,
-                "Cardholder updated personal information and re-encrypted with AES",
+                "Cardholder updated personal information on jCardSim EEPROM and server AES storage",
                 clientIp
         );
 
@@ -117,11 +131,20 @@ public class MobileCardService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SAME_PIN", "New PIN must differ from current PIN");
         }
 
-        // Re-wrap DEK with AES key derived from the new PIN while preserving all encrypted data
+        // Execute CHANGE_PIN on jCardSim applet (re-encrypts EEPROM with new PIN's SHA-256 AES key)
+        String swInfo = "";
+        if (jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts())) {
+            var apduResult = jCardSimCardManager.changePin(card.getCardUid(), req.oldPin(), req.newPin());
+            if (apduResult == null || apduResult.statusWord() != 0x9000) {
+                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "VIRTUAL_CARD_PIN_CHANGE_FAILED",
+                        "Virtual card rejected CHANGE_PIN with SW=" + (apduResult != null ? apduResult.statusWordHex() : "NULL"));
+            }
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+            swInfo = " (jCardSim APDU SW=" + apduResult.statusWordHex() + ")";
+        }
+
         cryptoSupport.applyPinProtection(card, req.newPin(), dek);
         SmartCard saved = smartCardRepository.save(card);
-        var apduResult = jCardSimCardManager.changePin(saved.getCardUid(), req.oldPin(), req.newPin());
-        String swInfo = apduResult != null ? " (jCardSim APDU SW=" + apduResult.statusWordHex() + ")" : "";
 
         auditLogService.record(
                 saved.getId(),
@@ -130,7 +153,7 @@ public class MobileCardService {
                 saved.getCardUid(),
                 "PIN_CHANGE",
                 AuditResultStatus.SUCCESS,
-                "Cardholder changed PIN and re-wrapped AES data encryption key" + swInfo,
+                "Cardholder changed PIN and re-encrypted virtual card EEPROM" + swInfo,
                 clientIp
         );
 
@@ -142,6 +165,29 @@ public class MobileCardService {
                 true,
                 saved.getLockedAt()
         );
+    }
+
+    private CardProfilePayload readOrSyncProfileFromVirtualCard(SmartCard card, SecretKey dek) {
+        if (!jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts())) {
+            return cryptoSupport.decryptProfile(card, dek);
+        }
+        if (card.isEepromSyncPending()) {
+            CardProfilePayload dbProfile = cryptoSupport.decryptProfile(card, dek);
+            jCardSimCardManager.writeEncryptedCardSummary(card.getCardUid(), objectMapper.writeValueAsString(dbProfile));
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+            card.setEepromSyncPending(false);
+            smartCardRepository.save(card);
+            return dbProfile;
+        }
+        var readRes = jCardSimCardManager.readEncryptedCardSummary(card.getCardUid());
+        if (readRes != null && readRes.statusWord() == 0x9000 && readRes.responseData() != null && !readRes.responseData().isBlank()) {
+            try {
+                return objectMapper.readValue(readRes.responseData(), CardProfilePayload.class);
+            } catch (Exception ignored) {
+                // Fallback if legacy non-JSON summary was stored
+            }
+        }
+        return cryptoSupport.decryptProfile(card, dek);
     }
 
     private SecretKey authenticateCardPin(SmartCard card, String pin, String contextAction, String clientIp) {
@@ -183,10 +229,31 @@ public class MobileCardService {
             );
         }
 
-        boolean pinMatches = pinHashService.verifyPin(pin, card.getPinSalt(), card.getPinHash());
-        jCardSimCardManager.verifyPin(card.getCardUid(), pin);
+        // Authenticate directly on jCardSim virtual card when available; keep DB state synchronized
+        boolean loaded = jCardSimCardManager.ensureCardLoaded(
+                card.getCardUid(),
+                card.getVirtualCardEeprom(),
+                card.getMaxPinAttempts()
+        );
+        boolean pinMatches;
+        int remainingFromCard = -1;
+        if (loaded) {
+            var verifyRes = jCardSimCardManager.verifyPin(card.getCardUid(), pin);
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+            if (verifyRes != null && verifyRes.statusWord() == (LibraryCardApplet.SW_CARD_DISABLED & 0xFFFF)) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "CARD_DISABLED",
+                        "Virtual card reports card is closed/disabled", 0);
+            }
+            pinMatches = verifyRes != null && verifyRes.statusWord() == 0x9000;
+            remainingFromCard = verifyRes != null ? verifyRes.triesRemaining() : -1;
+        } else {
+            pinMatches = pinHashService.verifyPin(pin, card.getPinSalt(), card.getPinHash());
+        }
+
         if (!pinMatches) {
-            int remaining = Math.max(0, card.getPinAttemptsRemaining() - 1);
+            int remaining = remainingFromCard >= 0
+                    ? remainingFromCard
+                    : Math.max(0, card.getPinAttemptsRemaining() - 1);
             card.setPinAttemptsRemaining(remaining);
             if (remaining == 0) {
                 card.setStatus(CardStatus.LOCKED);
@@ -199,7 +266,7 @@ public class MobileCardService {
                         card.getCardUid(),
                         "CARD_AUTO_LOCKED",
                         AuditResultStatus.FAILED,
-                        "Card automatically locked after reaching maximum failed PIN attempts",
+                        "Card automatically locked on jCardSim virtual card after exceeding failed PIN attempts",
                         clientIp
                 );
                 throw new ApiException(
@@ -218,7 +285,7 @@ public class MobileCardService {
                     card.getCardUid(),
                     "PIN_VERIFY_FAILED",
                     AuditResultStatus.FAILED,
-                    "Incorrect PIN entered; remaining attempts: " + remaining,
+                    "Incorrect PIN entered on jCardSim applet; remaining attempts: " + remaining,
                     clientIp
             );
             throw new ApiException(
@@ -231,8 +298,8 @@ public class MobileCardService {
 
         if (card.getPinAttemptsRemaining() != card.getMaxPinAttempts()) {
             card.setPinAttemptsRemaining(card.getMaxPinAttempts());
-            smartCardRepository.save(card);
         }
+        smartCardRepository.save(card);
 
         return cryptoSupport.unwrapDekWithPin(card, pin);
     }

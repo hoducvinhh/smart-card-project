@@ -12,6 +12,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import smart.card.smart_card_project.repository.CardAuditLogRepository;
 import smart.card.smart_card_project.repository.SmartCardRepository;
+import smart.card.smart_card_project.smartcard.JCardSimCardManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -38,6 +39,9 @@ class AdminAndMobileFlowIntegrationTest {
 
     @Autowired
     private CardAuditLogRepository auditLogRepository;
+
+    @Autowired
+    private JCardSimCardManager jCardSimCardManager;
 
     private MockMvc mockMvc;
 
@@ -132,11 +136,14 @@ class AdminAndMobileFlowIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("CARD_DISABLED"));
 
-        // 6. Restore card -> Mobile verify-pin succeeds with original profile & avatar preserved
+        // 6. Restore card -> evict simulator from RAM to simulate backend restart -> Mobile still restores EEPROM & verifies PIN
         mockMvc.perform(post("/api/v1/admin/cards/" + cardUid + "/restore")
                         .header("Authorization", "Bearer " + jwt))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        jCardSimCardManager.evictFromMemory(cardUid);
+        assertFalse(jCardSimCardManager.hasActiveSimulator(cardUid));
 
         mockMvc.perform(post("/api/v1/mobile/cards/" + cardUid + "/verify-pin")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -144,6 +151,8 @@ class AdminAndMobileFlowIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.profile.fullName").value("Nguyen Van A Updated"))
                 .andExpect(jsonPath("$.avatarBase64").value(avatarBase64));
+
+        assertTrue(jCardSimCardManager.hasActiveSimulator(cardUid));
 
         // 7. Mobile wrong PIN 3 times -> auto-locked (423 CARD_LOCKED)
         mockMvc.perform(post("/api/v1/mobile/cards/" + cardUid + "/verify-pin")

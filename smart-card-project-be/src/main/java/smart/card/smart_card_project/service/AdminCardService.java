@@ -24,6 +24,8 @@ import smart.card.smart_card_project.entity.SmartCard;
 import smart.card.smart_card_project.exception.ApiException;
 import smart.card.smart_card_project.repository.SmartCardRepository;
 import smart.card.smart_card_project.smartcard.JCardSimCardManager;
+import smart.card.smart_card_project.smartcard.LibraryCardApplet;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.SecretKey;
 
@@ -37,6 +39,7 @@ public class AdminCardService {
     private final AppProperties appProperties;
     private final AuditLogService auditLogService;
     private final JCardSimCardManager jCardSimCardManager;
+    private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
     public AdminStatsResponse getStats() {
@@ -67,18 +70,7 @@ public class AdminCardService {
         }
 
         Page<AdminCardSummaryResponse> page = smartCardRepository.findAll(spec, pageable)
-                .map(card -> new AdminCardSummaryResponse(
-                        card.getId(),
-                        card.getCardUid(),
-                        card.getStatus(),
-                        card.getPinAttemptsRemaining(),
-                        card.getMaxPinAttempts(),
-                        card.getEncryptedAvatar() != null,
-                        card.getLockedAt(),
-                        card.getDeletedAt(),
-                        card.getCreatedAt(),
-                        card.getUpdatedAt()
-                ));
+                .map(this::toSummaryResponse);
         return PagedResponse.from(page);
     }
 
@@ -115,15 +107,14 @@ public class AdminCardService {
         cryptoSupport.encryptProfile(card, profile, dek);
         cryptoSupport.encryptAvatar(card, avatar, dek);
 
-        SmartCard saved = smartCardRepository.save(card);
+        // Install LibraryCardApplet on jCardSim virtual card, verify PIN, and write full JSON profile to EEPROM
+        jCardSimCardManager.installAndInitializeCard(cardUid, req.pin(), maxAttempts);
+        jCardSimCardManager.verifyPin(cardUid, req.pin());
+        jCardSimCardManager.writeEncryptedCardSummary(cardUid, objectMapper.writeValueAsString(profile));
+        card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(cardUid));
+        card.setEepromSyncPending(false);
 
-        // Install LibraryCardApplet onto jCardSim virtual card and write encrypted summary
-        jCardSimCardManager.installAndInitializeCard(saved.getCardUid(), req.pin(), maxAttempts);
-        jCardSimCardManager.verifyPin(saved.getCardUid(), req.pin());
-        jCardSimCardManager.writeEncryptedCardSummary(
-                saved.getCardUid(),
-                profile.readerCode() + "|" + profile.studentId() + "|" + profile.fullName()
-        );
+        SmartCard saved = smartCardRepository.save(card);
 
         auditLogService.record(
                 saved.getId(),
@@ -132,7 +123,7 @@ public class AdminCardService {
                 adminUsername,
                 "CARD_CREATE",
                 AuditResultStatus.SUCCESS,
-                "Issued new smart card, installed jCardSim applet (" + JCardSimCardManager.APPLET_AID_HEX + "), and encrypted profile with AES",
+                "Issued smart card, installed jCardSim applet (" + JCardSimCardManager.APPLET_AID_HEX + "), and persisted encrypted EEPROM",
                 clientIp
         );
 
@@ -178,6 +169,8 @@ public class AdminCardService {
                 req.email().trim()
         );
         cryptoSupport.encryptProfile(card, updatedProfile, dek);
+        // Admin does not hold user's plaintext PIN; virtual card EEPROM will sync on next user PIN verification
+        card.setEepromSyncPending(true);
 
         if (req.removeAvatar()) {
             cryptoSupport.clearAvatar(card);
@@ -209,6 +202,12 @@ public class AdminCardService {
         }
         card.setStatus(CardStatus.DISABLED);
         card.setDeletedAt(java.time.OffsetDateTime.now());
+
+        if (jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts())) {
+            jCardSimCardManager.setCardState(card.getCardUid(), LibraryCardApplet.STATE_SOFT_DELETED);
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+        }
+
         SmartCard saved = smartCardRepository.save(card);
 
         auditLogService.record(
@@ -218,7 +217,7 @@ public class AdminCardService {
                 adminUsername,
                 "CARD_SOFT_DELETE",
                 AuditResultStatus.SUCCESS,
-                "Card closed/soft-deleted; encrypted personal data preserved",
+                "Card closed/soft-deleted on jCardSim virtual card; encrypted EEPROM preserved",
                 clientIp
         );
         return toSummaryResponse(saved);
@@ -234,8 +233,14 @@ public class AdminCardService {
         card.setLockedAt(null);
         card.setStatus(CardStatus.ACTIVE);
         card.setPinAttemptsRemaining(card.getMaxPinAttempts());
+
+        if (jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts())) {
+            jCardSimCardManager.setCardState(card.getCardUid(), LibraryCardApplet.STATE_ACTIVE);
+            jCardSimCardManager.unblockPin(card.getCardUid(), null);
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+        }
+
         SmartCard saved = smartCardRepository.save(card);
-        jCardSimCardManager.unblockPin(saved.getCardUid(), null);
 
         auditLogService.record(
                 saved.getId(),
@@ -244,7 +249,7 @@ public class AdminCardService {
                 adminUsername,
                 "CARD_RESTORE",
                 AuditResultStatus.SUCCESS,
-                "Card restored to ACTIVE with preserved cardholder data",
+                "Card restored to ACTIVE on jCardSim virtual card with preserved EEPROM data",
                 clientIp
         );
         return toSummaryResponse(saved);
@@ -258,6 +263,12 @@ public class AdminCardService {
         }
         card.setStatus(CardStatus.LOCKED);
         card.setLockedAt(java.time.OffsetDateTime.now());
+
+        if (jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts())) {
+            jCardSimCardManager.setCardState(card.getCardUid(), LibraryCardApplet.STATE_ADMIN_LOCKED);
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+        }
+
         SmartCard saved = smartCardRepository.save(card);
 
         auditLogService.record(
@@ -267,7 +278,7 @@ public class AdminCardService {
                 adminUsername,
                 "CARD_LOCK",
                 AuditResultStatus.SUCCESS,
-                "Card manually locked by admin; personal data preserved",
+                "Card manually locked on jCardSim virtual card; EEPROM data preserved",
                 clientIp
         );
         return toSummaryResponse(saved);
@@ -282,8 +293,14 @@ public class AdminCardService {
         card.setStatus(CardStatus.ACTIVE);
         card.setLockedAt(null);
         card.setPinAttemptsRemaining(card.getMaxPinAttempts());
+
+        if (jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts())) {
+            jCardSimCardManager.setCardState(card.getCardUid(), LibraryCardApplet.STATE_ACTIVE);
+            jCardSimCardManager.unblockPin(card.getCardUid(), null);
+            card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+        }
+
         SmartCard saved = smartCardRepository.save(card);
-        jCardSimCardManager.unblockPin(saved.getCardUid(), null);
 
         auditLogService.record(
                 saved.getId(),
@@ -292,7 +309,7 @@ public class AdminCardService {
                 adminUsername,
                 "CARD_UNBLOCK",
                 AuditResultStatus.SUCCESS,
-                "Card unblocked by admin and PIN retry counter reset",
+                "Card unblocked on jCardSim virtual card and PIN retry counter reset",
                 clientIp
         );
         return toSummaryResponse(saved);
@@ -311,19 +328,21 @@ public class AdminCardService {
         // Recover DEK via admin recovery wrap so all personal data & photo remain intact
         SecretKey dek = cryptoSupport.unwrapDekWithAdminMasterKey(card);
         cryptoSupport.applyPinProtection(card, req.newPin(), dek);
+        CardProfilePayload profile = cryptoSupport.decryptProfile(card, dek);
 
         card.setDeletedAt(null);
         card.setLockedAt(null);
         card.setStatus(CardStatus.ACTIVE);
         card.setPinAttemptsRemaining(card.getMaxPinAttempts());
+        card.setEepromSyncPending(false);
+
+        jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts());
+        jCardSimCardManager.unblockPin(card.getCardUid(), req.newPin());
+        jCardSimCardManager.verifyPin(card.getCardUid(), req.newPin());
+        jCardSimCardManager.writeEncryptedCardSummary(card.getCardUid(), objectMapper.writeValueAsString(profile));
+        card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
+
         SmartCard saved = smartCardRepository.save(card);
-        CardProfilePayload profile = cryptoSupport.decryptProfile(saved, dek);
-        jCardSimCardManager.unblockPin(saved.getCardUid(), req.newPin());
-        jCardSimCardManager.verifyPin(saved.getCardUid(), req.newPin());
-        jCardSimCardManager.writeEncryptedCardSummary(
-                saved.getCardUid(),
-                profile.readerCode() + "|" + profile.studentId() + "|" + profile.fullName()
-        );
 
         auditLogService.record(
                 saved.getId(),
@@ -332,7 +351,7 @@ public class AdminCardService {
                 adminUsername,
                 "CARD_RESET_PIN",
                 AuditResultStatus.SUCCESS,
-                "Admin reset PIN and reactivated card while preserving encrypted data",
+                "Admin reset PIN on jCardSim virtual card and re-encrypted EEPROM profile",
                 clientIp
         );
         return toSummaryResponse(saved);
@@ -340,8 +359,9 @@ public class AdminCardService {
 
     @Transactional(readOnly = true)
     public JCardSimCardManager.ApduExchangeResult getSimulatorStatus(String cardUid) {
-        findCardOrThrow(cardUid);
-        return jCardSimCardManager.queryStatus(cardUid.trim());
+        SmartCard card = findCardOrThrow(cardUid);
+        jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts());
+        return jCardSimCardManager.queryStatus(card.getCardUid());
     }
 
     private SmartCard findCardOrThrow(String cardUid) {

@@ -14,7 +14,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Manages virtual JavaCard instances via jCardSim (installs LibraryCardApplet and exchanges ISO 7816-4 APDUs).
+ * Manages virtual JavaCard instances via jCardSim (installs LibraryCardApplet,
+ * exchanges ISO 7816-4 APDUs, and exports/restores EEPROM state for persistence).
  */
 @Service
 public class JCardSimCardManager {
@@ -44,6 +45,56 @@ public class JCardSimCardManager {
         simulators.put(cardUid, simulator);
 
         return queryStatus(cardUid);
+    }
+
+    /**
+     * Restores a virtual card simulator from persisted EEPROM bytes if not currently loaded in memory.
+     */
+    public boolean ensureCardLoaded(String cardUid, byte[] persistedEepromState, int maxTries) {
+        if (simulators.containsKey(cardUid)) {
+            return true;
+        }
+        if (persistedEepromState == null || persistedEepromState.length == 0) {
+            return false;
+        }
+        CardSimulator simulator = new CardSimulator();
+        byte[] dummyInit = new byte[]{(byte) maxTries, (byte) appProperties.getCard().getPinLength(), 0};
+        simulator.installApplet(appletAid, LibraryCardApplet.class, dummyInit, (short) 0, (byte) dummyInit.length);
+        simulator.selectApplet(appletAid);
+
+        CommandAPDU importCmd = new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY,
+                LibraryCardApplet.INS_IMPORT_STATE,
+                0x00,
+                0x00,
+                persistedEepromState
+        );
+        ResponseAPDU resp = simulator.transmitCommand(importCmd);
+        if (resp.getSW() != 0x9000) {
+            throw new IllegalStateException("Failed to import virtual card EEPROM state; SW=" + String.format("%04X", resp.getSW()));
+        }
+        simulators.put(cardUid, simulator);
+        return true;
+    }
+
+    public byte[] exportEepromState(String cardUid) {
+        CardSimulator simulator = simulators.get(cardUid);
+        if (simulator == null) {
+            return null;
+        }
+        simulator.selectApplet(appletAid);
+        CommandAPDU cmd = new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY,
+                LibraryCardApplet.INS_EXPORT_STATE,
+                0x00,
+                0x00,
+                4096
+        );
+        ResponseAPDU resp = simulator.transmitCommand(cmd);
+        if (resp.getSW() != 0x9000) {
+            throw new IllegalStateException("Failed to export virtual card EEPROM state; SW=" + String.format("%04X", resp.getSW()));
+        }
+        return resp.getData();
     }
 
     public ApduExchangeResult verifyPin(String cardUid, String pin) {
@@ -120,6 +171,22 @@ public class JCardSimCardManager {
         return toResult("UNBLOCK_PIN", cmd, resp, optionalNewPin != null);
     }
 
+    public ApduExchangeResult setCardState(String cardUid, byte state) {
+        CardSimulator simulator = simulators.get(cardUid);
+        if (simulator == null) {
+            return null;
+        }
+        simulator.selectApplet(appletAid);
+        CommandAPDU cmd = new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY,
+                LibraryCardApplet.INS_SET_CARD_STATE,
+                state & 0xFF,
+                0x00
+        );
+        ResponseAPDU resp = simulator.transmitCommand(cmd);
+        return toResult("SET_CARD_STATE", cmd, resp, false);
+    }
+
     public ApduExchangeResult writeEncryptedCardSummary(String cardUid, String summaryUtf8) {
         CardSimulator simulator = simulators.get(cardUid);
         if (simulator == null) {
@@ -149,7 +216,7 @@ public class JCardSimCardManager {
                 LibraryCardApplet.INS_READ_DATA,
                 0x00,
                 0x00,
-                256
+                4096
         );
         ResponseAPDU resp = simulator.transmitCommand(cmd);
         return toResult("READ_EEPROM_AES", cmd, resp, false);
@@ -168,6 +235,7 @@ public class JCardSimCardManager {
                     -1,
                     false,
                     false,
+                    false,
                     null
             );
         }
@@ -177,13 +245,14 @@ public class JCardSimCardManager {
                 LibraryCardApplet.INS_GET_STATUS,
                 0x00,
                 0x00,
-                5
+                6
         );
         ResponseAPDU resp = simulator.transmitCommand(cmd);
         byte[] data = resp.getData();
         int tries = data.length >= 1 ? (data[0] & 0xFF) : -1;
         boolean validated = data.length >= 2 && data[1] == 0x01;
         boolean blocked = data.length >= 3 && data[2] == 0x01;
+        boolean disabled = data.length >= 6 && data[5] == LibraryCardApplet.STATE_SOFT_DELETED;
         return new ApduExchangeResult(
                 "GET_STATUS",
                 APPLET_AID_HEX,
@@ -194,6 +263,7 @@ public class JCardSimCardManager {
                 tries,
                 validated,
                 blocked,
+                disabled,
                 HEX.formatHex(data)
         );
     }
@@ -202,21 +272,35 @@ public class JCardSimCardManager {
         return simulators.containsKey(cardUid);
     }
 
+    public void evictFromMemory(String cardUid) {
+        simulators.remove(cardUid);
+    }
+
     private ApduExchangeResult toResult(String op, CommandAPDU cmd, ResponseAPDU resp, boolean redactPayload) {
         String cmdHex = redactPayload
                 ? String.format("%02X%02X%02X%02X[REDACTED]", cmd.getCLA(), cmd.getINS(), cmd.getP1(), cmd.getP2())
                 : HEX.formatHex(cmd.getBytes());
         byte[] data = resp.getData();
+        int sw = resp.getSW();
+        int tries = -1;
+        if (sw == 0x9000) {
+            tries = appProperties.getCard().getMaxPinAttempts();
+        } else if ((sw & 0xFFF0) == (LibraryCardApplet.SW_WRONG_PIN_PREFIX & 0xFFF0)) {
+            tries = sw & 0x0F;
+        } else if (sw == (LibraryCardApplet.SW_PIN_BLOCKED & 0xFFFF)) {
+            tries = 0;
+        }
         return new ApduExchangeResult(
                 op,
                 APPLET_AID_HEX,
                 true,
                 cmdHex,
                 HEX.formatHex(resp.getBytes()),
-                resp.getSW(),
-                -1,
-                resp.getSW() == 0x9000,
-                resp.getSW() == LibraryCardApplet.SW_PIN_BLOCKED,
+                sw,
+                tries,
+                sw == 0x9000,
+                sw == (LibraryCardApplet.SW_PIN_BLOCKED & 0xFFFF),
+                sw == (LibraryCardApplet.SW_CARD_DISABLED & 0xFFFF),
                 data.length > 0 ? new String(data, StandardCharsets.UTF_8) : ""
         );
     }
@@ -231,6 +315,7 @@ public class JCardSimCardManager {
             int triesRemaining,
             boolean success,
             boolean blocked,
+            boolean disabled,
             String responseData
     ) {
         public String statusWordHex() {

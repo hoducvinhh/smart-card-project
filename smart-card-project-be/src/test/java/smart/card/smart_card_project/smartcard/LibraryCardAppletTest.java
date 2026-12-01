@@ -49,6 +49,7 @@ class LibraryCardAppletTest {
         var wrongPin = cardManager.verifyPin(uid, "000000");
         assertFalse(wrongPin.success());
         assertEquals(0x63C2, wrongPin.statusWord());
+        assertEquals(2, wrongPin.triesRemaining());
 
         // 4. Correct PIN succeeds (9000) and resets tries to 3
         var okPin = cardManager.verifyPin(uid, "123456");
@@ -57,18 +58,35 @@ class LibraryCardAppletTest {
 
         var statusAfterVerify = cardManager.queryStatus(uid);
         assertEquals(3, statusAfterVerify.triesRemaining());
-        assertTrue(statusAfterVerify.success()); // validated == true
+        assertTrue(statusAfterVerify.success());
 
-        // 5. Write and read AES-encrypted data on card EEPROM
-        String summary = "RD001|SV2024001|Nguyen Van A";
-        var writeRes = cardManager.writeEncryptedCardSummary(uid, summary);
+        // 5. Write and read extended (>255 bytes) AES-encrypted JSON payload on virtual card EEPROM
+        String longJson = "{\"readerCode\":\"RD001\",\"fullName\":\"Nguyen Van A With Extended Profile Payload\","
+                + "\"dateOfBirth\":\"2003-05-15\",\"studentId\":\"SV2024001\","
+                + "\"email\":\"nguyenvana.extended.library.card.payload@university.edu.vn\","
+                + "\"note\":\"Testing ExtendedLength APDU AES-128 EEPROM storage on jCardSim virtual card over 255 bytes!\"}";
+        assertTrue(longJson.length() > 255);
+        var writeRes = cardManager.writeEncryptedCardSummary(uid, longJson);
         assertEquals(0x9000, writeRes.statusWord());
 
         var readRes = cardManager.readEncryptedCardSummary(uid);
         assertEquals(0x9000, readRes.statusWord());
-        assertEquals(summary, readRes.responseData());
+        assertEquals(longJson, readRes.responseData());
 
-        // 6. Change PIN -> applet re-encrypts EEPROM payload with new PIN's key
+        // 6. Cold-restart simulation: export EEPROM, evict simulator from RAM, restore, and verify PIN + read EEPROM
+        byte[] eepromSnapshot = cardManager.exportEepromState(uid);
+        assertNotNull(eepromSnapshot);
+        cardManager.evictFromMemory(uid);
+        assertFalse(cardManager.hasActiveSimulator(uid));
+
+        assertTrue(cardManager.ensureCardLoaded(uid, eepromSnapshot, 3));
+        assertEquals(0x63C2, cardManager.verifyPin(uid, "999999").statusWord());
+        assertEquals(0x9000, cardManager.verifyPin(uid, "123456").statusWord());
+        var readAfterRestore = cardManager.readEncryptedCardSummary(uid);
+        assertEquals(0x9000, readAfterRestore.statusWord());
+        assertEquals(longJson, readAfterRestore.responseData());
+
+        // 7. Change PIN -> applet re-encrypts EEPROM payload with new PIN's key
         var changeRes = cardManager.changePin(uid, "123456", "654321");
         assertEquals(0x9000, changeRes.statusWord());
 
@@ -77,16 +95,24 @@ class LibraryCardAppletTest {
 
         var readAfterPinChange = cardManager.readEncryptedCardSummary(uid);
         assertEquals(0x9000, readAfterPinChange.statusWord());
-        assertEquals(summary, readAfterPinChange.responseData());
+        assertEquals(longJson, readAfterPinChange.responseData());
 
-        // 7. Exceed 3 wrong attempts -> card blocks (6983)
+        // 8. Soft delete & restore on virtual card preserves EEPROM data
+        assertEquals(0x9000, cardManager.setCardState(uid, LibraryCardApplet.STATE_SOFT_DELETED).statusWord());
+        assertEquals(LibraryCardApplet.SW_CARD_DISABLED & 0xFFFF, cardManager.verifyPin(uid, "654321").statusWord());
+
+        assertEquals(0x9000, cardManager.setCardState(uid, LibraryCardApplet.STATE_ACTIVE).statusWord());
+        assertEquals(0x9000, cardManager.verifyPin(uid, "654321").statusWord());
+        assertEquals(longJson, cardManager.readEncryptedCardSummary(uid).responseData());
+
+        // 9. Exceed 3 wrong attempts -> card blocks (6983)
         assertEquals(0x63C2, cardManager.verifyPin(uid, "111111").statusWord());
         assertEquals(0x63C1, cardManager.verifyPin(uid, "111111").statusWord());
         var locked = cardManager.verifyPin(uid, "111111");
         assertEquals(0x6983, locked.statusWord());
         assertTrue(locked.blocked());
 
-        // 8. Admin unblock with new PIN resets counter and clears stale ciphertext safely
+        // 10. Admin unblock with new PIN resets counter and clears stale ciphertext safely
         var unblockWithNewPin = cardManager.unblockPin(uid, "246810");
         assertEquals(0x9000, unblockWithNewPin.statusWord());
         assertEquals(0x9000, cardManager.verifyPin(uid, "246810").statusWord());

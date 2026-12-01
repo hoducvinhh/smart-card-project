@@ -81,6 +81,13 @@ public class SmartCard {
     @Column(name = "avatar_content_type", length = 50)
     private String avatarContentType;
 
+    @Column(name = "virtual_card_eeprom")
+    private byte[] virtualCardEeprom;
+
+    @Builder.Default
+    @Column(name = "eeprom_sync_pending", nullable = false)
+    private boolean eepromSyncPending = false;
+
     @Column(name = "locked_at")
     private OffsetDateTime lockedAt;
 
