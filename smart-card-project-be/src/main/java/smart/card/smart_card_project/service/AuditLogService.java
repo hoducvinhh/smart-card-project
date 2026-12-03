@@ -5,7 +5,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import smart.card.smart_card_project.dto.AuditLogResponse;
 import smart.card.smart_card_project.dto.PagedResponse;
@@ -22,7 +21,7 @@ public class AuditLogService {
 
     private final CardAuditLogRepository auditLogRepository;
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional
     public void record(
             UUID cardId,
             String cardUid,
