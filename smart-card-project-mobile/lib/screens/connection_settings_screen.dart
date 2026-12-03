@@ -102,10 +102,29 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
               keyboardType: TextInputType.url,
               decoration: const InputDecoration(
                 labelText: 'Server URL',
-                hintText: 'http://192.168.1.10:8080',
+                hintText: 'http://192.168.1.101:8080',
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.link),
               ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ActionChip(
+                  label: const Text('Wi-Fi LAN (192.168.1.101)'),
+                  onPressed: () => setState(() => _urlController.text = 'http://192.168.1.101:8080'),
+                ),
+                ActionChip(
+                  label: const Text('USB adb (127.0.0.1)'),
+                  onPressed: () => setState(() => _urlController.text = 'http://127.0.0.1:8080'),
+                ),
+                ActionChip(
+                  label: const Text('Emulator (10.0.2.2)'),
+                  onPressed: () => setState(() => _urlController.text = 'http://10.0.2.2:8080'),
+                ),
+              ],
             ),
             const SizedBox(height: 16),
             FilledButton.icon(
