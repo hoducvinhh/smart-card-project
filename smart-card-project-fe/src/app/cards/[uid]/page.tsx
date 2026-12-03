@@ -19,7 +19,7 @@ import { AdminShell } from "@/components/AdminShell";
 import { AuditResultBadge, CardStatusBadge } from "@/components/StatusBadge";
 import { adminApi, ApiClientError } from "@/lib/api";
 import { readImageFileAsBase64 } from "@/lib/image";
-import type { AdminCardDetailResponse, AuditLogResponse, SimulatorStatusResponse } from "@/lib/types";
+import type { AdminCardDetailResponse, AuditLogResponse, CardPublicKeyResponse, SimulatorStatusResponse } from "@/lib/types";
 
 export default function CardDetailPage() {
   const params = useParams<{ uid: string }>();
@@ -27,6 +27,7 @@ export default function CardDetailPage() {
 
   const [detail, setDetail] = useState<AdminCardDetailResponse | null>(null);
   const [simStatus, setSimStatus] = useState<SimulatorStatusResponse | null>(null);
+  const [publicKeyInfo, setPublicKeyInfo] = useState<CardPublicKeyResponse | null>(null);
   const [logs, setLogs] = useState<AuditLogResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -48,21 +49,23 @@ export default function CardDetailPage() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   const loadAll = useCallback(async () => {
-    const [cardRes, simRes, logsRes] = await Promise.all([
+    const [cardRes, simRes, pubRes, logsRes] = await Promise.all([
       adminApi.getCardDetail(cardUid),
       adminApi.getSimulatorStatus(cardUid),
+      adminApi.getCardPublicKey(cardUid),
       adminApi.listAuditLogs({ cardUid, page: 0, size: 15 }),
     ]);
-    return { cardRes, simRes, logsRes };
+    return { cardRes, simRes, pubRes, logsRes };
   }, [cardUid]);
 
   useEffect(() => {
     let cancelled = false;
     loadAll()
-      .then(({ cardRes, simRes, logsRes }) => {
+      .then(({ cardRes, simRes, pubRes, logsRes }) => {
         if (cancelled) return;
         setDetail(cardRes);
         setSimStatus(simRes);
+        setPublicKeyInfo(pubRes);
         setLogs(logsRes.items);
 
         setReaderCode(cardRes.profile.readerCode);
@@ -417,6 +420,22 @@ export default function CardDetailPage() {
                   <span className="text-slate-500 block">APDU Response</span>
                   <span className="font-mono text-slate-800">{simStatus.responseApduHex}</span>
                 </div>
+                {publicKeyInfo && (
+                  <div className="col-span-2 md:col-span-4 border-t border-slate-100 pt-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-slate-500">Khóa công khai: </span>
+                      <span className="font-mono font-semibold text-teal-800">
+                        {publicKeyInfo.algorithm} | Fingerprint: {publicKeyInfo.fingerprint || "N/A"}
+                      </span>
+                    </div>
+                    <Link
+                      href={`/terminal?cardUid=${encodeURIComponent(cardUid)}`}
+                      className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                    >
+                      Mở trên Trạm Demo Thẻ ảo
+                    </Link>
+                  </div>
+                )}
               </div>
             </div>
           )}

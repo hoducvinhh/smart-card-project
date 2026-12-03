@@ -8,15 +8,20 @@ import javacard.framework.OwnerPIN;
 import javacard.framework.Util;
 import javacard.security.AESKey;
 import javacard.security.KeyBuilder;
+import javacard.security.KeyPair;
 import javacard.security.MessageDigest;
+import javacard.security.RSAPrivateKey;
+import javacard.security.RSAPublicKey;
 import javacard.security.RandomData;
+import javacard.security.Signature;
 import javacardx.apdu.ExtendedLength;
 import javacardx.crypto.Cipher;
 
 /**
  * JavaCard 3.0.x Applet for Library Smart Card (executed on jCardSim or JavaCard hardware).
- * Stores salted PIN hash, retry counter, card status flags, and AES-128-CBC encrypted
- * cardholder profile JSON in virtual EEPROM, with state export/import for persistence across restarts.
+ * Stores salted PIN hash, retry counter, card status flags, AES-128-CBC encrypted cardholder
+ * profile JSON in virtual EEPROM, and an on-card RSA-2048 keypair for signing borrow/return/renew
+ * transactions after PIN verification.
  */
 public class LibraryCardApplet extends Applet implements ExtendedLength {
 
@@ -25,6 +30,8 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
     public static final byte INS_CHANGE_PIN = (byte) 0x24;
     public static final byte INS_UNBLOCK_PIN = (byte) 0x2C;
     public static final byte INS_SET_CARD_STATE = (byte) 0x2E;
+    public static final byte INS_GET_PUBLIC_KEY = (byte) 0x30;
+    public static final byte INS_SIGN_TRANSACTION = (byte) 0x50;
     public static final byte INS_WRITE_DATA = (byte) 0xD0;
     public static final byte INS_READ_DATA = (byte) 0xB0;
     public static final byte INS_EXPORT_STATE = (byte) 0xE0;
@@ -41,6 +48,7 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
     public static final short SW_WRONG_PIN_PREFIX = (short) 0x63C0;
 
     private static final short MAX_EEPROM_DATA = 4096;
+    private static final short MAX_IO_BUFFER = 8192;
     private static final byte AES_BLOCK_SIZE = 16;
     private static final byte PIN_SALT_LEN = 16;
     private static final byte PIN_HASH_LEN = 32;
@@ -60,6 +68,9 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
     private final Cipher aesCipher;
     private final MessageDigest sha256;
     private final RandomData randomData;
+    private final RSAPublicKey rsaPublicKey;
+    private final RSAPrivateKey rsaPrivateKey;
+    private final Signature rsaSignature;
     private final byte[] keyBuffer;
     private final byte[] tempBuffer;
     private final byte[] eepromEncryptedData;
@@ -72,6 +83,7 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
         short pinOffset = 0;
         byte pinLen = (byte) defaultPin.length;
         byte[] pinSource = defaultPin;
+        boolean skipKeyGen = false;
 
         if (bLength >= 3) {
             this.maxTries = bArray[bOffset];
@@ -79,12 +91,19 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
             pinLen = bArray[(short) (bOffset + 2)];
             pinSource = bArray;
             pinOffset = (short) (bOffset + 3);
+            if (pinLen == 0) {
+                // Cold-restore dummy install: importState will supply RSA keys & PIN hash immediately
+                skipKeyGen = true;
+                pinSource = defaultPin;
+                pinOffset = 0;
+                pinLen = (byte) defaultPin.length;
+            }
         }
 
         this.triesRemaining = this.maxTries;
         this.cardState = STATE_ACTIVE;
         this.pinValidated = false;
-        this.ownerPinSynced = true;
+        this.ownerPinSynced = !skipKeyGen;
 
         this.pin = new OwnerPIN(this.maxTries, this.maxPinSize);
         this.pin.update(pinSource, pinOffset, pinLen);
@@ -95,12 +114,26 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
         this.randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
         this.aesKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_128, false);
         this.aesCipher = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_CBC_NOPAD, false);
+
+        if (skipKeyGen) {
+            this.rsaPublicKey = (RSAPublicKey) KeyBuilder.buildKey(KeyBuilder.TYPE_RSA_PUBLIC, KeyBuilder.LENGTH_RSA_2048, false);
+            this.rsaPrivateKey = (RSAPrivateKey) KeyBuilder.buildKey(KeyBuilder.TYPE_RSA_PRIVATE, KeyBuilder.LENGTH_RSA_2048, false);
+        } else {
+            KeyPair rsaKeyPair = new KeyPair(KeyPair.ALG_RSA, KeyBuilder.LENGTH_RSA_2048);
+            rsaKeyPair.genKeyPair();
+            this.rsaPublicKey = (RSAPublicKey) rsaKeyPair.getPublic();
+            this.rsaPrivateKey = (RSAPrivateKey) rsaKeyPair.getPrivate();
+        }
+        this.rsaSignature = Signature.getInstance(Signature.ALG_RSA_SHA_256_PKCS1, false);
+
         this.keyBuffer = new byte[32];
-        this.tempBuffer = new byte[MAX_EEPROM_DATA];
+        this.tempBuffer = new byte[MAX_IO_BUFFER];
         this.eepromEncryptedData = new byte[MAX_EEPROM_DATA];
         this.encryptedDataLength = 0;
 
-        updatePinHashAndAesKey(pinSource, pinOffset, pinLen);
+        if (!skipKeyGen) {
+            updatePinHashAndAesKey(pinSource, pinOffset, pinLen);
+        }
         register();
     }
 
@@ -125,6 +158,8 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
             case INS_CHANGE_PIN -> changePin(apdu, buffer);
             case INS_UNBLOCK_PIN -> unblockPin(apdu, buffer);
             case INS_SET_CARD_STATE -> setCardState(apdu, buffer);
+            case INS_GET_PUBLIC_KEY -> getPublicKey(apdu);
+            case INS_SIGN_TRANSACTION -> signTransaction(apdu, buffer);
             case INS_WRITE_DATA -> writeData(apdu, buffer);
             case INS_READ_DATA -> readData(apdu, buffer);
             case INS_EXPORT_STATE -> exportState(apdu);
@@ -257,6 +292,39 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
         }
     }
 
+    private void getPublicKey(APDU apdu) {
+        short modLen = rsaPublicKey.getModulus(tempBuffer, (short) 2);
+        Util.setShort(tempBuffer, (short) 0, modLen);
+        short expLenOffset = (short) (2 + modLen);
+        short expLen = rsaPublicKey.getExponent(tempBuffer, (short) (expLenOffset + 2));
+        Util.setShort(tempBuffer, expLenOffset, expLen);
+        short totalLen = (short) (expLenOffset + 2 + expLen);
+
+        apdu.setOutgoing();
+        apdu.setOutgoingLength(totalLen);
+        apdu.sendBytesLong(tempBuffer, (short) 0, totalLen);
+        Util.arrayFillNonAtomic(tempBuffer, (short) 0, totalLen, (byte) 0);
+    }
+
+    private void signTransaction(APDU apdu, byte[] buffer) {
+        ensureCardUsableForUser();
+        if (!pinValidated) {
+            ISOException.throwIt(SW_PIN_REQUIRED);
+        }
+        short payloadLen = receiveIncoming(apdu, buffer);
+        if (payloadLen <= 0 || payloadLen > MAX_EEPROM_DATA) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+
+        rsaSignature.init(rsaPrivateKey, Signature.MODE_SIGN);
+        short sigLen = rsaSignature.sign(tempBuffer, (short) 0, payloadLen, tempBuffer, payloadLen);
+
+        apdu.setOutgoing();
+        apdu.setOutgoingLength(sigLen);
+        apdu.sendBytesLong(tempBuffer, payloadLen, sigLen);
+        Util.arrayFillNonAtomic(tempBuffer, (short) 0, (short) (payloadLen + sigLen), (byte) 0);
+    }
+
     private void writeData(APDU apdu, byte[] buffer) {
         ensureCardUsableForUser();
         if (!pinValidated) {
@@ -287,22 +355,37 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
     }
 
     private void exportState(APDU apdu) {
-        short totalLen = (short) (STATE_HEADER_LEN + encryptedDataLength);
-        tempBuffer[0] = maxTries;
-        tempBuffer[1] = maxPinSize;
-        tempBuffer[2] = triesRemaining;
-        tempBuffer[3] = cardState;
-        Util.arrayCopyNonAtomic(pinSalt, (short) 0, tempBuffer, (short) 4, PIN_SALT_LEN);
-        Util.arrayCopyNonAtomic(saltedPinHash, (short) 0, tempBuffer, (short) (4 + PIN_SALT_LEN), PIN_HASH_LEN);
-        Util.setShort(tempBuffer, (short) (4 + PIN_SALT_LEN + PIN_HASH_LEN), encryptedDataLength);
+        short pos = 0;
+        tempBuffer[pos++] = maxTries;
+        tempBuffer[pos++] = maxPinSize;
+        tempBuffer[pos++] = triesRemaining;
+        tempBuffer[pos++] = cardState;
+        Util.arrayCopyNonAtomic(pinSalt, (short) 0, tempBuffer, pos, PIN_SALT_LEN);
+        pos += PIN_SALT_LEN;
+        Util.arrayCopyNonAtomic(saltedPinHash, (short) 0, tempBuffer, pos, PIN_HASH_LEN);
+        pos += PIN_HASH_LEN;
+        Util.setShort(tempBuffer, pos, encryptedDataLength);
+        pos += 2;
         if (encryptedDataLength > 0) {
-            Util.arrayCopyNonAtomic(eepromEncryptedData, (short) 0, tempBuffer, STATE_HEADER_LEN, encryptedDataLength);
+            Util.arrayCopyNonAtomic(eepromEncryptedData, (short) 0, tempBuffer, pos, encryptedDataLength);
+            pos += encryptedDataLength;
         }
 
+        // Persist RSA-2048 keypair components: [pubModLen|pubMod|pubExpLen|pubExp|privModLen|privMod|privExpLen|privExp]
+        pos = writeKeyComponent(tempBuffer, pos, rsaPublicKey.getModulus(tempBuffer, (short) (pos + 2)));
+        pos = writeKeyComponent(tempBuffer, pos, rsaPublicKey.getExponent(tempBuffer, (short) (pos + 2)));
+        pos = writeKeyComponent(tempBuffer, pos, rsaPrivateKey.getModulus(tempBuffer, (short) (pos + 2)));
+        pos = writeKeyComponent(tempBuffer, pos, rsaPrivateKey.getExponent(tempBuffer, (short) (pos + 2)));
+
         apdu.setOutgoing();
-        apdu.setOutgoingLength(totalLen);
-        apdu.sendBytesLong(tempBuffer, (short) 0, totalLen);
-        Util.arrayFillNonAtomic(tempBuffer, (short) 0, totalLen, (byte) 0);
+        apdu.setOutgoingLength(pos);
+        apdu.sendBytesLong(tempBuffer, (short) 0, pos);
+        Util.arrayFillNonAtomic(tempBuffer, (short) 0, pos, (byte) 0);
+    }
+
+    private short writeKeyComponent(byte[] buf, short lenOffset, short componentLen) {
+        Util.setShort(buf, lenOffset, componentLen);
+        return (short) (lenOffset + 2 + componentLen);
     }
 
     private void importState(APDU apdu, byte[] buffer) {
@@ -317,16 +400,53 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
         Util.arrayCopyNonAtomic(tempBuffer, (short) 4, pinSalt, (short) 0, PIN_SALT_LEN);
         Util.arrayCopyNonAtomic(tempBuffer, (short) (4 + PIN_SALT_LEN), saltedPinHash, (short) 0, PIN_HASH_LEN);
         short encLen = Util.getShort(tempBuffer, (short) (4 + PIN_SALT_LEN + PIN_HASH_LEN));
-        if (encLen < 0 || (short) (STATE_HEADER_LEN + encLen) != bytesRead || encLen > MAX_EEPROM_DATA) {
+        if (encLen < 0 || (short) (STATE_HEADER_LEN + encLen) > bytesRead || encLen > MAX_EEPROM_DATA) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
         this.encryptedDataLength = encLen;
+        short pos = STATE_HEADER_LEN;
         if (encLen > 0) {
-            Util.arrayCopyNonAtomic(tempBuffer, STATE_HEADER_LEN, eepromEncryptedData, (short) 0, encLen);
+            Util.arrayCopyNonAtomic(tempBuffer, pos, eepromEncryptedData, (short) 0, encLen);
+            pos += encLen;
         }
+
+        // Restore RSA-2048 keypair if included in snapshot (backward compatible with legacy snapshots)
+        if (pos < bytesRead) {
+            short pubModLen = readComponentLengthChecked(pos, bytesRead);
+            rsaPublicKey.setModulus(tempBuffer, (short) (pos + 2), pubModLen);
+            pos += (short) (2 + pubModLen);
+
+            short pubExpLen = readComponentLengthChecked(pos, bytesRead);
+            rsaPublicKey.setExponent(tempBuffer, (short) (pos + 2), pubExpLen);
+            pos += (short) (2 + pubExpLen);
+
+            short privModLen = readComponentLengthChecked(pos, bytesRead);
+            rsaPrivateKey.setModulus(tempBuffer, (short) (pos + 2), privModLen);
+            pos += (short) (2 + privModLen);
+
+            short privExpLen = readComponentLengthChecked(pos, bytesRead);
+            rsaPrivateKey.setExponent(tempBuffer, (short) (pos + 2), privExpLen);
+            pos += (short) (2 + privExpLen);
+
+            if (pos != bytesRead) {
+                ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            }
+        }
+
         this.pinValidated = false;
         this.ownerPinSynced = false;
         Util.arrayFillNonAtomic(tempBuffer, (short) 0, bytesRead, (byte) 0);
+    }
+
+    private short readComponentLengthChecked(short pos, short totalBytes) {
+        if ((short) (pos + 2) > totalBytes) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        short len = Util.getShort(tempBuffer, pos);
+        if (len <= 0 || (short) (pos + 2 + len) > totalBytes) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        return len;
     }
 
     private void getStatus(APDU apdu, byte[] buffer) {
@@ -343,7 +463,7 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
         short dataOffset = apdu.getOffsetCdata();
         short received = 0;
         while (bytesRead > 0) {
-            if ((short) (received + bytesRead) > MAX_EEPROM_DATA) {
+            if ((short) (received + bytesRead) > MAX_IO_BUFFER) {
                 ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
             }
             Util.arrayCopyNonAtomic(buffer, dataOffset, tempBuffer, received, bytesRead);

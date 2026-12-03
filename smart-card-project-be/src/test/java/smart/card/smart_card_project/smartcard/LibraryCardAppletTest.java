@@ -7,6 +7,7 @@ import javacard.framework.AID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import smart.card.smart_card_project.config.AppProperties;
+import smart.card.smart_card_project.crypto.RsaTransactionCryptoService;
 
 import javax.smartcardio.Card;
 import javax.smartcardio.CardChannel;
@@ -119,6 +120,46 @@ class LibraryCardAppletTest {
         var readCleared = cardManager.readEncryptedCardSummary(uid);
         assertEquals(0x9000, readCleared.statusWord());
         assertEquals("", readCleared.responseData());
+    }
+
+    @Test
+    void testOnCardRsa2048SigningAndColdRestorePersistence() {
+        String uid = "CARD-RSA-001";
+        RsaTransactionCryptoService rsaCrypto = new RsaTransactionCryptoService();
+
+        cardManager.installAndInitializeCard(uid, "123456", 3);
+        byte[] publicKeyEncoded = cardManager.getCardPublicKeyEncoded(uid);
+        assertNotNull(publicKeyEncoded);
+        assertTrue(publicKeyEncoded.length > 200);
+
+        String payload = rsaCrypto.buildCanonicalPayload("BORROW", uid, "BOOK-001", "NONCE-12345", "2026-12-03T07:30:00Z");
+
+        // Signing before PIN verification must fail with SW=6982
+        var signBeforePin = cardManager.signTransaction(uid, payload);
+        assertFalse(signBeforePin.success());
+        assertEquals(LibraryCardApplet.SW_PIN_REQUIRED & 0xFFFF, signBeforePin.statusWord());
+
+        // Verify PIN and sign on card
+        assertEquals(0x9000, cardManager.verifyPin(uid, "123456").statusWord());
+        var signOk = cardManager.signTransaction(uid, payload);
+        assertTrue(signOk.success());
+        assertEquals(0x9000, signOk.statusWord());
+        assertNotNull(signOk.signatureBase64());
+
+        // Backend verifies RSA signature against original payload and rejects tampered payload
+        assertTrue(rsaCrypto.verifySignature(publicKeyEncoded, payload, signOk.signatureBase64()));
+        assertFalse(rsaCrypto.verifySignature(publicKeyEncoded, payload + "-TAMPERED", signOk.signatureBase64()));
+
+        // Cold restart persistence keeps the exact same RSA-2048 keypair
+        byte[] snapshot = cardManager.exportEepromState(uid);
+        cardManager.evictFromMemory(uid);
+        assertTrue(cardManager.ensureCardLoaded(uid, snapshot, 3));
+
+        assertEquals(0x9000, cardManager.verifyPin(uid, "123456").statusWord());
+        String returnPayload = rsaCrypto.buildCanonicalPayload("RETURN", uid, "BOOK-001", "NONCE-67890", "2026-12-10T07:30:00Z");
+        var signAfterRestore = cardManager.signTransaction(uid, returnPayload);
+        assertTrue(signAfterRestore.success());
+        assertTrue(rsaCrypto.verifySignature(publicKeyEncoded, returnPayload, signAfterRestore.signatureBase64()));
     }
 
     @Test

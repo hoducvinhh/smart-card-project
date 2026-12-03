@@ -69,24 +69,30 @@ public class SmartCard {
     @Column(name = "profile_iv", nullable = false)
     private byte[] profileIv;
 
-    @Column(name = "encrypted_profile", nullable = false)
+    @Column(name = "encrypted_profile", nullable = false, length = 65535)
     private byte[] encryptedProfile;
 
     @Column(name = "avatar_iv")
     private byte[] avatarIv;
 
-    @Column(name = "encrypted_avatar")
+    @Column(name = "encrypted_avatar", length = 1048576)
     private byte[] encryptedAvatar;
 
     @Column(name = "avatar_content_type", length = 50)
     private String avatarContentType;
 
-    @Column(name = "virtual_card_eeprom")
+    @Column(name = "virtual_card_eeprom", length = 16384)
     private byte[] virtualCardEeprom;
 
     @Builder.Default
     @Column(name = "eeprom_sync_pending", nullable = false)
     private boolean eepromSyncPending = false;
+
+    @Column(name = "card_public_key", length = 1024)
+    private byte[] cardPublicKey;
+
+    @Column(name = "public_key_algorithm", length = 40)
+    private String publicKeyAlgorithm;
 
     @Column(name = "locked_at")
     private OffsetDateTime lockedAt;

@@ -24,6 +24,7 @@ public class AppProperties {
     private Crypto crypto = new Crypto();
     private Bootstrap bootstrap = new Bootstrap();
     private Card card = new Card();
+    private Loan loan = new Loan();
     private Cors cors = new Cors();
 
     @PostConstruct
@@ -87,6 +88,23 @@ public class AppProperties {
         private int pinLength = 6;
         @Min(10240)
         private int maxAvatarBytes = 512000;
+    }
+
+    @Getter
+    @Setter
+    public static class Loan {
+        @Min(1)
+        private int defaultDays = 14;
+        @Min(1)
+        private int extendDays = 7;
+        @Min(0)
+        private int maxRenewals = 2;
+        @Min(1)
+        private int maxActivePerCard = 5;
+        @Min(0)
+        private long finePerDay = 5000L;
+        @Min(30)
+        private int challengeTtlSeconds = 120;
     }
 
     @Getter

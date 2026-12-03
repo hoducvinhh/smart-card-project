@@ -8,14 +8,19 @@ import smart.card.smart_card_project.config.AppProperties;
 
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.spec.RSAPublicKeySpec;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Manages virtual JavaCard instances via jCardSim (installs LibraryCardApplet,
- * exchanges ISO 7816-4 APDUs, and exports/restores EEPROM state for persistence).
+ * exchanges ISO 7816-4 APDUs, exports/restores EEPROM state, and performs on-card RSA-2048 signing).
  */
 @Service
 public class JCardSimCardManager {
@@ -88,13 +93,79 @@ public class JCardSimCardManager {
                 LibraryCardApplet.INS_EXPORT_STATE,
                 0x00,
                 0x00,
-                4096
+                8192
         );
         ResponseAPDU resp = simulator.transmitCommand(cmd);
         if (resp.getSW() != 0x9000) {
             throw new IllegalStateException("Failed to export virtual card EEPROM state; SW=" + String.format("%04X", resp.getSW()));
         }
         return resp.getData();
+    }
+
+    public byte[] getCardPublicKeyEncoded(String cardUid) {
+        CardSimulator simulator = simulators.get(cardUid);
+        if (simulator == null) {
+            return null;
+        }
+        simulator.selectApplet(appletAid);
+        CommandAPDU cmd = new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY,
+                LibraryCardApplet.INS_GET_PUBLIC_KEY,
+                0x00,
+                0x00,
+                1024
+        );
+        ResponseAPDU resp = simulator.transmitCommand(cmd);
+        if (resp.getSW() != 0x9000) {
+            throw new IllegalStateException("Failed to export RSA public key from virtual card; SW=" + String.format("%04X", resp.getSW()));
+        }
+        byte[] raw = resp.getData();
+        if (raw.length < 4) {
+            throw new IllegalStateException("Invalid RSA public key payload from virtual card");
+        }
+        int modLen = ((raw[0] & 0xFF) << 8) | (raw[1] & 0xFF);
+        int expLenOffset = 2 + modLen;
+        int expLen = ((raw[expLenOffset] & 0xFF) << 8) | (raw[expLenOffset + 1] & 0xFF);
+        byte[] modBytes = new byte[modLen];
+        byte[] expBytes = new byte[expLen];
+        System.arraycopy(raw, 2, modBytes, 0, modLen);
+        System.arraycopy(raw, expLenOffset + 2, expBytes, 0, expLen);
+
+        try {
+            RSAPublicKeySpec spec = new RSAPublicKeySpec(new BigInteger(1, modBytes), new BigInteger(1, expBytes));
+            PublicKey pub = KeyFactory.getInstance("RSA").generatePublic(spec);
+            return pub.getEncoded();
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to reconstruct RSA public key", ex);
+        }
+    }
+
+    public SignatureApduResult signTransaction(String cardUid, String canonicalPayload) {
+        CardSimulator simulator = simulators.get(cardUid);
+        if (simulator == null) {
+            return null;
+        }
+        simulator.selectApplet(appletAid);
+        byte[] payloadBytes = canonicalPayload.getBytes(StandardCharsets.UTF_8);
+        CommandAPDU cmd = new CommandAPDU(
+                LibraryCardApplet.CLA_LIBRARY,
+                LibraryCardApplet.INS_SIGN_TRANSACTION,
+                0x00,
+                0x00,
+                payloadBytes,
+                512
+        );
+        ResponseAPDU resp = simulator.transmitCommand(cmd);
+        byte[] sigBytes = resp.getData();
+        String sigB64 = sigBytes.length > 0 ? Base64.getEncoder().encodeToString(sigBytes) : null;
+        return new SignatureApduResult(
+                APPLET_AID_HEX,
+                HEX.formatHex(cmd.getBytes()),
+                HEX.formatHex(resp.getBytes()),
+                resp.getSW(),
+                resp.getSW() == 0x9000,
+                sigB64
+        );
     }
 
     public ApduExchangeResult verifyPin(String cardUid, String pin) {
@@ -317,6 +388,19 @@ public class JCardSimCardManager {
             boolean blocked,
             boolean disabled,
             String responseData
+    ) {
+        public String statusWordHex() {
+            return String.format("%04X", statusWord);
+        }
+    }
+
+    public record SignatureApduResult(
+            String appletAid,
+            String requestApduHex,
+            String responseApduHex,
+            int statusWord,
+            boolean success,
+            String signatureBase64
     ) {
         public String statusWordHex() {
             return String.format("%04X", statusWord);

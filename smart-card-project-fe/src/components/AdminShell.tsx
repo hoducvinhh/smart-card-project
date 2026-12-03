@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useSyncExternalStore } from "react";
-import { CreditCard, FileText, LayoutDashboard, LogOut, PlusCircle, ShieldCheck } from "lucide-react";
+import { BookOpen, Cpu, CreditCard, FileText, LayoutDashboard, LogOut, PlusCircle, Repeat, ShieldCheck } from "lucide-react";
 import { clearAdminSession, getAdminToken, getAdminUser } from "@/lib/auth";
 
 const emptySubscribe = () => () => {};
@@ -43,6 +43,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const navItems = [
     { href: "/", label: "Dashboard Thẻ", icon: LayoutDashboard, active: pathname === "/" },
     { href: "/cards/new", label: "Phát hành thẻ", icon: PlusCircle, active: pathname === "/cards/new" },
+    { href: "/books", label: "Quản lý Sách", icon: BookOpen, active: pathname === "/books" },
+    { href: "/loans", label: "Mượn / Trả", icon: Repeat, active: pathname === "/loans" },
+    { href: "/terminal", label: "Demo Thẻ Ảo", icon: Cpu, active: pathname === "/terminal" },
     { href: "/audit-logs", label: "Audit Logs", icon: FileText, active: pathname === "/audit-logs" },
   ];
 

@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../models/card_models.dart';
 import '../services/mobile_card_api.dart';
+import 'books_screen.dart';
 import 'change_pin_screen.dart';
 import 'edit_profile_screen.dart';
+import 'my_loans_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   final MobileCardApi api;
@@ -127,6 +129,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(height: 20),
             FilledButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => BooksScreen(api: widget.api, cardUid: _data.cardUid)),
+              ),
+              icon: const Icon(Icons.menu_book),
+              label: const Text('Mượn sách (Danh mục thư viện)'),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => MyLoansScreen(api: widget.api, cardUid: _data.cardUid)),
+              ),
+              icon: const Icon(Icons.receipt_long),
+              label: const Text('Sách đang mượn, Gia hạn & Phí phạt'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
               onPressed: _openEdit,
               icon: const Icon(Icons.edit),
               label: const Text('Cập nhật thông tin & ảnh'),

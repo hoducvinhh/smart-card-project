@@ -123,6 +123,87 @@ class MobileCardApi {
     }
   }
 
+  Future<List<BookItem>> listBooks({String keyword = ''}) async {
+    final baseUrl = await getBaseUrl();
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '$baseUrl/api/v1/books',
+        queryParameters: {
+          if (keyword.trim().isNotEmpty) 'keyword': keyword.trim(),
+          'size': 50,
+        },
+      );
+      final items = (res.data?['items'] as List<dynamic>? ?? []);
+      return items.map((e) => BookItem.fromJson(e as Map<String, dynamic>)).toList();
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<List<BorrowRecordItem>> getMyLoans(String cardUid) async {
+    final baseUrl = await getBaseUrl();
+    final encoded = Uri.encodeComponent(cardUid.trim());
+    try {
+      final res = await _dio.get<List<dynamic>>('$baseUrl/api/v1/mobile/cards/$encoded/loans');
+      return (res.data ?? [])
+          .map((e) => BorrowRecordItem.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<LoanTransactionResult> borrowBook({
+    required String cardUid,
+    required String bookCode,
+    required String pin,
+  }) async {
+    final baseUrl = await getBaseUrl();
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '$baseUrl/api/v1/loans/borrow',
+        data: {'cardUid': cardUid.trim(), 'bookCode': bookCode.trim(), 'pin': pin.trim()},
+      );
+      return LoanTransactionResult.fromJson(res.data!);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<LoanTransactionResult> renewLoan({
+    required String loanId,
+    required String cardUid,
+    required String pin,
+  }) async {
+    final baseUrl = await getBaseUrl();
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '$baseUrl/api/v1/loans/${Uri.encodeComponent(loanId)}/renew',
+        data: {'cardUid': cardUid.trim(), 'pin': pin.trim()},
+      );
+      return LoanTransactionResult.fromJson(res.data!);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
+  Future<LoanTransactionResult> returnBook({
+    required String loanId,
+    required String cardUid,
+    required String pin,
+  }) async {
+    final baseUrl = await getBaseUrl();
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '$baseUrl/api/v1/loans/${Uri.encodeComponent(loanId)}/return',
+        data: {'cardUid': cardUid.trim(), 'pin': pin.trim()},
+      );
+      return LoanTransactionResult.fromJson(res.data!);
+    } on DioException catch (e) {
+      throw _mapDioException(e);
+    }
+  }
+
   MobileApiException _mapDioException(DioException e) {
     final data = e.response?.data;
     if (data is Map<String, dynamic>) {

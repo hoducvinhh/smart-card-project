@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 import smart.card.smart_card_project.dto.AdminCardDetailResponse;
 import smart.card.smart_card_project.dto.AdminCardSummaryResponse;
 import smart.card.smart_card_project.dto.AdminStatsResponse;
+import smart.card.smart_card_project.dto.CardPublicKeyResponse;
 import smart.card.smart_card_project.dto.CreateCardRequest;
 import smart.card.smart_card_project.dto.PagedResponse;
 import smart.card.smart_card_project.dto.ResetPinRequest;
@@ -131,5 +132,10 @@ public class AdminCardController {
     @GetMapping("/{cardUid}/simulator")
     public JCardSimCardManager.ApduExchangeResult getSimulatorStatus(@PathVariable String cardUid) {
         return adminCardService.getSimulatorStatus(cardUid);
+    }
+
+    @GetMapping("/{cardUid}/public-key")
+    public CardPublicKeyResponse getCardPublicKey(@PathVariable String cardUid) {
+        return adminCardService.getCardPublicKey(cardUid);
     }
 }

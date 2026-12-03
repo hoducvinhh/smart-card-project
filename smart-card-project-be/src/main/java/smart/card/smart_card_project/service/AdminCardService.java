@@ -9,10 +9,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import smart.card.smart_card_project.config.AppProperties;
 import smart.card.smart_card_project.crypto.AesPinCryptoService;
+import smart.card.smart_card_project.crypto.RsaTransactionCryptoService;
 import smart.card.smart_card_project.dto.AdminCardDetailResponse;
 import smart.card.smart_card_project.dto.AdminCardSummaryResponse;
 import smart.card.smart_card_project.dto.AdminStatsResponse;
 import smart.card.smart_card_project.dto.CardProfilePayload;
+import smart.card.smart_card_project.dto.CardPublicKeyResponse;
 import smart.card.smart_card_project.dto.CreateCardRequest;
 import smart.card.smart_card_project.dto.PagedResponse;
 import smart.card.smart_card_project.dto.ResetPinRequest;
@@ -39,6 +41,7 @@ public class AdminCardService {
     private final AppProperties appProperties;
     private final AuditLogService auditLogService;
     private final JCardSimCardManager jCardSimCardManager;
+    private final RsaTransactionCryptoService rsaTransactionCryptoService;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
@@ -107,10 +110,12 @@ public class AdminCardService {
         cryptoSupport.encryptProfile(card, profile, dek);
         cryptoSupport.encryptAvatar(card, avatar, dek);
 
-        // Install LibraryCardApplet on jCardSim virtual card, verify PIN, and write full JSON profile to EEPROM
+        // Install LibraryCardApplet on jCardSim virtual card, verify PIN, export RSA-2048 public key, and write full JSON profile
         jCardSimCardManager.installAndInitializeCard(cardUid, req.pin(), maxAttempts);
         jCardSimCardManager.verifyPin(cardUid, req.pin());
         jCardSimCardManager.writeEncryptedCardSummary(cardUid, objectMapper.writeValueAsString(profile));
+        card.setCardPublicKey(jCardSimCardManager.getCardPublicKeyEncoded(cardUid));
+        card.setPublicKeyAlgorithm(RsaTransactionCryptoService.ALGORITHM_LABEL);
         card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(cardUid));
         card.setEepromSyncPending(false);
 
@@ -336,10 +341,14 @@ public class AdminCardService {
         card.setPinAttemptsRemaining(card.getMaxPinAttempts());
         card.setEepromSyncPending(false);
 
-        jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts());
+        boolean loaded = jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts());
         jCardSimCardManager.unblockPin(card.getCardUid(), req.newPin());
         jCardSimCardManager.verifyPin(card.getCardUid(), req.newPin());
         jCardSimCardManager.writeEncryptedCardSummary(card.getCardUid(), objectMapper.writeValueAsString(profile));
+        if (!loaded || card.getCardPublicKey() == null) {
+            card.setCardPublicKey(jCardSimCardManager.getCardPublicKeyEncoded(card.getCardUid()));
+            card.setPublicKeyAlgorithm(RsaTransactionCryptoService.ALGORITHM_LABEL);
+        }
         card.setVirtualCardEeprom(jCardSimCardManager.exportEepromState(card.getCardUid()));
 
         SmartCard saved = smartCardRepository.save(card);
@@ -362,6 +371,19 @@ public class AdminCardService {
         SmartCard card = findCardOrThrow(cardUid);
         jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts());
         return jCardSimCardManager.queryStatus(card.getCardUid());
+    }
+
+    @Transactional(readOnly = true)
+    public CardPublicKeyResponse getCardPublicKey(String cardUid) {
+        SmartCard card = findCardOrThrow(cardUid);
+        byte[] pub = card.getCardPublicKey();
+        String encoded = pub != null ? java.util.Base64.getEncoder().encodeToString(pub) : null;
+        return new CardPublicKeyResponse(
+                card.getCardUid(),
+                card.getPublicKeyAlgorithm() != null ? card.getPublicKeyAlgorithm() : RsaTransactionCryptoService.ALGORITHM_LABEL,
+                encoded,
+                rsaTransactionCryptoService.publicKeyFingerprint(pub)
+        );
     }
 
     private SmartCard findCardOrThrow(String cardUid) {

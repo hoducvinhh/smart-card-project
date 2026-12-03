@@ -7,11 +7,23 @@ import type {
   AuditActorType,
   AuditLogResponse,
   AuditResultStatus,
+  BookRequest,
+  BookResponse,
+  BookStatus,
+  BorrowRecordResponse,
+  BorrowStatus,
+  CardPublicKeyResponse,
   CardStatus,
+  CardStatusResponse,
   CreateCardRequest,
+  FineStatus,
+  LoanChallengeResponse,
+  LoanTransactionResponse,
   PagedResponse,
   SimulatorStatusResponse,
   UpdateCardByAdminRequest,
+  UpdateProfileByUserRequest,
+  VerifyPinResponse,
 } from "./types";
 
 const BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
@@ -19,13 +31,21 @@ const BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 export class ApiClientError extends Error {
   status: number;
   code: string;
+  remainingAttempts?: number | null;
   fieldErrors?: Record<string, string>;
 
-  constructor(status: number, code: string, message: string, fieldErrors?: Record<string, string>) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    fieldErrors?: Record<string, string>,
+    remainingAttempts?: number | null
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.fieldErrors = fieldErrors;
+    this.remainingAttempts = remainingAttempts;
   }
 }
 
@@ -62,7 +82,8 @@ async function apiFetch<T>(path: string, options: RequestInit = {}, requireAuth 
       res.status,
       data?.code || "API_ERROR",
       data?.message || `Request failed with status ${res.status}`,
-      data?.fieldErrors
+      data?.fieldErrors,
+      data?.remainingAttempts
     );
   }
 
@@ -154,6 +175,64 @@ export const adminApi = {
     return apiFetch<SimulatorStatusResponse>(`/api/v1/admin/cards/${encodeURIComponent(cardUid)}/simulator`);
   },
 
+  getCardPublicKey(cardUid: string) {
+    return apiFetch<CardPublicKeyResponse>(`/api/v1/admin/cards/${encodeURIComponent(cardUid)}/public-key`);
+  },
+
+  listBooks(params: { keyword?: string; category?: string; status?: BookStatus | ""; page?: number; size?: number }) {
+    const q = new URLSearchParams();
+    if (params.keyword?.trim()) q.set("keyword", params.keyword.trim());
+    if (params.category?.trim()) q.set("category", params.category.trim());
+    if (params.status) q.set("status", params.status);
+    q.set("page", String(params.page ?? 0));
+    q.set("size", String(params.size ?? 20));
+    return apiFetch<PagedResponse<BookResponse>>(`/api/v1/books?${q.toString()}`, {}, false);
+  },
+
+  createBook(payload: BookRequest) {
+    return apiFetch<BookResponse>("/api/v1/admin/books", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateBook(bookCode: string, payload: BookRequest) {
+    return apiFetch<BookResponse>(`/api/v1/admin/books/${encodeURIComponent(bookCode)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  archiveBook(bookCode: string) {
+    return apiFetch<void>(`/api/v1/admin/books/${encodeURIComponent(bookCode)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listLoans(params: {
+    cardUid?: string;
+    bookCode?: string;
+    status?: BorrowStatus | "";
+    fineStatus?: FineStatus | "";
+    page?: number;
+    size?: number;
+  }) {
+    const q = new URLSearchParams();
+    if (params.cardUid?.trim()) q.set("cardUid", params.cardUid.trim());
+    if (params.bookCode?.trim()) q.set("bookCode", params.bookCode.trim());
+    if (params.status) q.set("status", params.status);
+    if (params.fineStatus) q.set("fineStatus", params.fineStatus);
+    q.set("page", String(params.page ?? 0));
+    q.set("size", String(params.size ?? 20));
+    return apiFetch<PagedResponse<BorrowRecordResponse>>(`/api/v1/admin/loans?${q.toString()}`);
+  },
+
+  markFinePaid(loanId: string) {
+    return apiFetch<BorrowRecordResponse>(`/api/v1/admin/loans/${encodeURIComponent(loanId)}/pay-fine`, {
+      method: "POST",
+    });
+  },
+
   listAuditLogs(params: {
     cardUid?: string;
     action?: string;
@@ -170,5 +249,75 @@ export const adminApi = {
     q.set("page", String(params.page ?? 0));
     q.set("size", String(params.size ?? 20));
     return apiFetch<PagedResponse<AuditLogResponse>>(`/api/v1/admin/audit-logs?${q.toString()}`);
+  },
+};
+
+export const cardTerminalApi = {
+  getCardStatus(cardUid: string) {
+    return apiFetch<CardStatusResponse>(`/api/v1/mobile/cards/${encodeURIComponent(cardUid)}/status`, {}, false);
+  },
+
+  getPublicKey(cardUid: string) {
+    return apiFetch<CardPublicKeyResponse>(`/api/v1/mobile/cards/${encodeURIComponent(cardUid)}/public-key`, {}, false);
+  },
+
+  verifyPin(cardUid: string, pin: string) {
+    return apiFetch<VerifyPinResponse>(
+      `/api/v1/mobile/cards/${encodeURIComponent(cardUid)}/verify-pin`,
+      { method: "POST", body: JSON.stringify({ pin }) },
+      false
+    );
+  },
+
+  updateProfile(cardUid: string, payload: UpdateProfileByUserRequest) {
+    return apiFetch<VerifyPinResponse>(
+      `/api/v1/mobile/cards/${encodeURIComponent(cardUid)}/profile`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      false
+    );
+  },
+
+  changePin(cardUid: string, oldPin: string, newPin: string) {
+    return apiFetch<CardStatusResponse>(
+      `/api/v1/mobile/cards/${encodeURIComponent(cardUid)}/change-pin`,
+      { method: "PUT", body: JSON.stringify({ oldPin, newPin }) },
+      false
+    );
+  },
+
+  getCardLoans(cardUid: string) {
+    return apiFetch<BorrowRecordResponse[]>(`/api/v1/mobile/cards/${encodeURIComponent(cardUid)}/loans`, {}, false);
+  },
+
+  createChallenge(cardUid: string, action: "BORROW" | "RETURN" | "RENEW", targetRef: string) {
+    return apiFetch<LoanChallengeResponse>(
+      "/api/v1/loans/challenge",
+      { method: "POST", body: JSON.stringify({ cardUid, action, targetRef }) },
+      false
+    );
+  },
+
+  borrowBook(cardUid: string, bookCode: string, pin: string, challengeId?: string) {
+    return apiFetch<LoanTransactionResponse>(
+      "/api/v1/loans/borrow",
+      { method: "POST", body: JSON.stringify({ cardUid, bookCode, pin, challengeId }) },
+      false
+    );
+  },
+
+  returnBook(loanId: string, cardUid: string, pin: string, challengeId?: string) {
+    return apiFetch<LoanTransactionResponse>(
+      `/api/v1/loans/${encodeURIComponent(loanId)}/return`,
+      { method: "POST", body: JSON.stringify({ cardUid, pin, challengeId }) },
+      false
+    );
+  },
+
+  renewLoan(loanId: string, cardUid: string, pin: string, challengeId?: string) {
+    return apiFetch<LoanTransactionResponse>(
+      `/api/v1/loans/${encodeURIComponent(loanId)}/renew`,
+      { method: "POST", body: JSON.stringify({ cardUid, pin, challengeId }) },
+      false
+    );
   },
 };
