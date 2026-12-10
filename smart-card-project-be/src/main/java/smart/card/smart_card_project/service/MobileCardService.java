@@ -52,6 +52,8 @@ public class MobileCardService {
         SmartCard card = findCardOrThrow(cardUid);
         SecretKey dek = authenticateCardPin(card, pin, "PIN_VERIFY", clientIp);
 
+
+
         CardProfilePayload profile = readOrSyncProfileFromVirtualCard(card, dek);
         String avatarBase64 = cryptoSupport.decryptAvatarBase64(card, dek);
 

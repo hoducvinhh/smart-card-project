@@ -100,9 +100,9 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
             TextField(
               controller: _urlController,
               keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Server URL',
-                hintText: 'http://192.168.1.101:8080',
+                hintText: MobileCardApi.defaultBaseUrl,
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.link),
               ),
@@ -113,8 +113,8 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
               runSpacing: 6,
               children: [
                 ActionChip(
-                  label: const Text('Wi-Fi LAN (192.168.1.101)'),
-                  onPressed: () => setState(() => _urlController.text = 'http://192.168.1.101:8080'),
+                  label: const Text('Wi-Fi LAN (default server)'),
+                  onPressed: () => setState(() => _urlController.text = MobileCardApi.defaultBaseUrl),
                 ),
                 ActionChip(
                   label: const Text('USB adb (127.0.0.1)'),

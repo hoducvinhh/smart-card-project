@@ -245,7 +245,7 @@ export default function AdminDashboardPage() {
                         {card.pinAttemptsRemaining} / {card.maxPinAttempts}
                       </td>
                       <td className="px-5 py-3.5 text-slate-600">
-                        {card.hasAvatar ? "Đã lưu (AES)" : "Chưa có"}
+                        {card.hasAvatar ? "Đã lưu" : "Chưa có"}
                       </td>
                       <td className="px-5 py-3.5 text-slate-500 text-xs">
                         {new Date(card.updatedAt).toLocaleString("vi-VN")}
