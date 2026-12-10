@@ -10,6 +10,7 @@ public record CardStatusResponse(
         int pinAttemptsRemaining,
         int maxPinAttempts,
         boolean usable,
-        OffsetDateTime lockedAt
+        OffsetDateTime lockedAt,
+        boolean mustChangePin
 ) {
 }

@@ -10,12 +10,10 @@ import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 
 public record CreateCardRequest(
-        @NotBlank(message = "Card UID is required")
         @Size(max = 64)
-        @Pattern(regexp = "^[A-Za-z0-9_-]+$", message = "Card UID may only contain letters, digits, '-' or '_'")
+        @Pattern(regexp = "^[A-Za-z0-9_-]*$", message = "Card UID may only contain letters, digits, '-' or '_'")
         String cardUid,
 
-        @NotBlank(message = "Initial PIN is required")
         String pin,
 
         @NotBlank(message = "Reader code is required")

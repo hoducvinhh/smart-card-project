@@ -88,6 +88,10 @@ public class SmartCard {
     @Column(name = "eeprom_sync_pending", nullable = false)
     private boolean eepromSyncPending = false;
 
+    @Builder.Default
+    @Column(name = "must_change_pin", nullable = false)
+    private boolean mustChangePin = false;
+
     @Column(name = "card_public_key", length = 1024)
     private byte[] cardPublicKey;
 

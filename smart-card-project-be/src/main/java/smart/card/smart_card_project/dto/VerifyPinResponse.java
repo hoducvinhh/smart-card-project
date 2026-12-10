@@ -12,6 +12,7 @@ public record VerifyPinResponse(
         CardProfilePayload profile,
         String avatarBase64,
         String avatarContentType,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        boolean mustChangePin
 ) {
 }

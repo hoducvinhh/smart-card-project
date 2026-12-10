@@ -17,6 +17,7 @@ public record AdminCardDetailResponse(
         OffsetDateTime lockedAt,
         OffsetDateTime deletedAt,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        boolean mustChangePin
 ) {
 }
