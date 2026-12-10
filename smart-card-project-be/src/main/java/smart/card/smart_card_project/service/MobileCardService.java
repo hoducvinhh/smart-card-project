@@ -54,6 +54,12 @@ public class MobileCardService {
         
         SecretKey dek = authenticateCardPin(card, pin, "PIN_VERIFY", clientIp);
 
+        if ((card.getCardPublicKey() == null || card.getCardPublicKey().length == 0)
+                && card.getVirtualCardEeprom() != null) {
+            card.setCardPublicKey(jCardSimCardManager.getCardPublicKeyEncoded(card.getCardUid()));
+            smartCardRepository.save(card);
+        }
+
         CardProfilePayload profile = readOrSyncProfileFromVirtualCard(card, dek);
         String avatarBase64 = cryptoSupport.decryptAvatarBase64(card, dek);
 

@@ -431,6 +431,10 @@ public class LibraryCardApplet extends Applet implements ExtendedLength {
             if (pos != bytesRead) {
                 ISOException.throwIt(ISO7816.SW_DATA_INVALID);
             }
+        } else if (!rsaPublicKey.isInitialized() || !rsaPrivateKey.isInitialized()) {
+            // Upgrade legacy EEPROM snapshots (pre-RSA) by generating an on-card RSA-2048 keypair in place.
+            KeyPair rsaKeyPair = new KeyPair(this.rsaPublicKey, this.rsaPrivateKey);
+            rsaKeyPair.genKeyPair();
         }
 
         this.pinValidated = false;
