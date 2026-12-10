@@ -99,6 +99,7 @@ public class LoanService {
                 card.getCardUid(),
                 clientIp
         );
+        ensurePinChanged(card);
 
         // 2. Validate card borrow eligibility & book availability
         if (borrowRecordRepository.countByCardUidAndFineStatus(card.getCardUid(), FineStatus.UNPAID) > 0) {
@@ -197,6 +198,7 @@ public class LoanService {
                 card.getCardUid(),
                 clientIp
         );
+        ensurePinChanged(card);
 
         // 2. Challenge + On-Card RSA-2048 Signature + Verification
         LoanChallenge challenge = resolveOrIssueChallenge(card, "RETURN", record.getId().toString(), req.challengeId());
@@ -271,6 +273,7 @@ public class LoanService {
                 card.getCardUid(),
                 clientIp
         );
+        ensurePinChanged(card);
 
         OffsetDateTime now = OffsetDateTime.now();
         if (now.isAfter(record.getDueDate())) {
@@ -519,6 +522,13 @@ public class LoanService {
                 r.getReturnSignatureB64(),
                 r.isSignatureVerified()
         );
+    }
+
+    private void ensurePinChanged(SmartCard card) {
+        if (card.isMustChangePin()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "PIN_CHANGE_REQUIRED",
+                    "Please change your default PIN before performing loan transactions.");
+        }
     }
 
     private SmartCard findCardOrThrow(String cardUid) {

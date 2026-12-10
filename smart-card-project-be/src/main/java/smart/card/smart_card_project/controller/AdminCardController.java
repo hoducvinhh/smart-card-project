@@ -54,6 +54,11 @@ public class AdminCardController {
         return adminCardService.listCards(keyword, status, includeDeleted, pageable);
     }
 
+    @GetMapping("/next-uid")
+    public java.util.Map<String, String> getNextCardUid() {
+        return java.util.Map.of("cardUid", adminCardService.previewNextCardUid());
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public AdminCardDetailResponse createCard(

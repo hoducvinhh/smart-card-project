@@ -43,7 +43,8 @@ public class MobileCardService {
                 card.getPinAttemptsRemaining(),
                 card.getMaxPinAttempts(),
                 card.getStatus() == CardStatus.ACTIVE && !card.isSoftDeleted(),
-                card.getLockedAt()
+                card.getLockedAt(),
+                card.isMustChangePin()
         );
     }
 
@@ -81,6 +82,10 @@ public class MobileCardService {
     public VerifyPinResponse updateProfile(String cardUid, UpdateProfileByUserRequest req, String clientIp) {
         SmartCard card = findCardOrThrow(cardUid);
         SecretKey dek = authenticateCardPin(card, req.pin(), "PROFILE_UPDATE_USER", clientIp);
+        if (card.isMustChangePin()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "PIN_CHANGE_REQUIRED",
+                    "Please change your default PIN before updating personal information.");
+        }
 
         CardProfilePayload existing = readOrSyncProfileFromVirtualCard(card, dek);
         CardProfilePayload updated = new CardProfilePayload(
@@ -152,6 +157,7 @@ public class MobileCardService {
         }
 
         cryptoSupport.applyPinProtection(card, req.newPin(), dek);
+        card.setMustChangePin(false);
         SmartCard saved = smartCardRepository.save(card);
 
         auditLogService.record(
@@ -171,7 +177,8 @@ public class MobileCardService {
                 saved.getPinAttemptsRemaining(),
                 saved.getMaxPinAttempts(),
                 true,
-                saved.getLockedAt()
+                saved.getLockedAt(),
+                saved.isMustChangePin()
         );
     }
 
@@ -326,7 +333,8 @@ public class MobileCardService {
                 profile,
                 avatarBase64,
                 card.getAvatarContentType(),
-                card.getUpdatedAt()
+                card.getUpdatedAt(),
+                card.isMustChangePin()
         );
     }
 }

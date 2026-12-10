@@ -30,6 +30,8 @@ import smart.card.smart_card_project.smartcard.LibraryCardApplet;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.SecretKey;
+import java.time.Year;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -43,6 +45,32 @@ public class AdminCardService {
     private final JCardSimCardManager jCardSimCardManager;
     private final RsaTransactionCryptoService rsaTransactionCryptoService;
     private final ObjectMapper objectMapper;
+
+    private static final String DEFAULT_INITIAL_PIN = "123456";
+
+    @Transactional(readOnly = true)
+    public String previewNextCardUid() {
+        return generateNextCardUid();
+    }
+
+    private String generateNextCardUid() {
+        String prefix = "CARD-" + Year.now().getValue() + "-";
+        List<String> existing = smartCardRepository.findCardUidsByPrefix(prefix + "%");
+        int maxSeq = 0;
+        for (String uid : existing) {
+            if (uid != null && uid.startsWith(prefix)) {
+                String suffix = uid.substring(prefix.length());
+                try {
+                    int val = Integer.parseInt(suffix);
+                    if (val > maxSeq) {
+                        maxSeq = val;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return String.format("%s%03d", prefix, maxSeq + 1);
+    }
 
     @Transactional(readOnly = true)
     public AdminStatsResponse getStats() {
@@ -79,12 +107,13 @@ public class AdminCardService {
 
     @Transactional
     public AdminCardDetailResponse createCard(CreateCardRequest req, String adminUsername, String clientIp) {
-        String cardUid = req.cardUid().trim();
+        String cardUid = generateNextCardUid();
         if (smartCardRepository.existsByCardUid(cardUid)) {
             throw new ApiException(HttpStatus.CONFLICT, "CARD_ALREADY_EXISTS", "Card UID already exists: " + cardUid);
         }
 
-        cryptoSupport.validatePinFormat(req.pin());
+        String initialPin = DEFAULT_INITIAL_PIN;
+        cryptoSupport.validatePinFormat(initialPin);
         var avatar = cryptoSupport.decodeAndValidateAvatar(req.avatarBase64(), req.avatarContentType());
 
         int maxAttempts = appProperties.getCard().getMaxPinAttempts();
@@ -95,9 +124,10 @@ public class AdminCardService {
                 .status(CardStatus.ACTIVE)
                 .pinAttemptsRemaining(maxAttempts)
                 .maxPinAttempts(maxAttempts)
+                .mustChangePin(true)
                 .build();
 
-        cryptoSupport.applyPinProtection(card, req.pin(), dek);
+        cryptoSupport.applyPinProtection(card, initialPin, dek);
         cryptoSupport.applyAdminRecoveryWrap(card, dek);
 
         CardProfilePayload profile = new CardProfilePayload(
@@ -111,8 +141,8 @@ public class AdminCardService {
         cryptoSupport.encryptAvatar(card, avatar, dek);
 
         // Install LibraryCardApplet on jCardSim virtual card, verify PIN, export RSA-2048 public key, and write full JSON profile
-        jCardSimCardManager.installAndInitializeCard(cardUid, req.pin(), maxAttempts);
-        jCardSimCardManager.verifyPin(cardUid, req.pin());
+        jCardSimCardManager.installAndInitializeCard(cardUid, initialPin, maxAttempts);
+        jCardSimCardManager.verifyPin(cardUid, initialPin);
         jCardSimCardManager.writeEncryptedCardSummary(cardUid, objectMapper.writeValueAsString(profile));
         card.setCardPublicKey(jCardSimCardManager.getCardPublicKeyEncoded(cardUid));
         card.setPublicKeyAlgorithm(RsaTransactionCryptoService.ALGORITHM_LABEL);
@@ -328,11 +358,12 @@ public class AdminCardService {
             String clientIp
     ) {
         SmartCard card = findCardOrThrow(cardUid);
-        cryptoSupport.validatePinFormat(req.newPin());
+        String targetPin = (req.newPin() == null || req.newPin().isBlank()) ? DEFAULT_INITIAL_PIN : req.newPin().trim();
+        cryptoSupport.validatePinFormat(targetPin);
 
         // Recover DEK via admin recovery wrap so all personal data & photo remain intact
         SecretKey dek = cryptoSupport.unwrapDekWithAdminMasterKey(card);
-        cryptoSupport.applyPinProtection(card, req.newPin(), dek);
+        cryptoSupport.applyPinProtection(card, targetPin, dek);
         CardProfilePayload profile = cryptoSupport.decryptProfile(card, dek);
 
         card.setDeletedAt(null);
@@ -340,10 +371,11 @@ public class AdminCardService {
         card.setStatus(CardStatus.ACTIVE);
         card.setPinAttemptsRemaining(card.getMaxPinAttempts());
         card.setEepromSyncPending(false);
+        card.setMustChangePin(true);
 
         boolean loaded = jCardSimCardManager.ensureCardLoaded(card.getCardUid(), card.getVirtualCardEeprom(), card.getMaxPinAttempts());
-        jCardSimCardManager.unblockPin(card.getCardUid(), req.newPin());
-        jCardSimCardManager.verifyPin(card.getCardUid(), req.newPin());
+        jCardSimCardManager.unblockPin(card.getCardUid(), targetPin);
+        jCardSimCardManager.verifyPin(card.getCardUid(), targetPin);
         jCardSimCardManager.writeEncryptedCardSummary(card.getCardUid(), objectMapper.writeValueAsString(profile));
         if (!loaded || card.getCardPublicKey() == null) {
             card.setCardPublicKey(jCardSimCardManager.getCardPublicKeyEncoded(card.getCardUid()));
@@ -402,7 +434,8 @@ public class AdminCardService {
                 card.getLockedAt(),
                 card.getDeletedAt(),
                 card.getCreatedAt(),
-                card.getUpdatedAt()
+                card.getUpdatedAt(),
+                card.isMustChangePin()
         );
     }
 
@@ -419,7 +452,8 @@ public class AdminCardService {
                 card.getLockedAt(),
                 card.getDeletedAt(),
                 card.getCreatedAt(),
-                card.getUpdatedAt()
+                card.getUpdatedAt(),
+                card.isMustChangePin()
         );
     }
 }
