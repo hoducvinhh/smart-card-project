@@ -5,7 +5,10 @@ import '../models/card_models.dart';
 class MobileCardApi {
   static const String _baseUrlKey = 'smartcard_server_url';
   static const String _lastCardUidKey = 'smartcard_last_uid';
-  static const String defaultBaseUrl = 'http://192.168.1.101:8080';
+  static const String defaultBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'http://192.168.1.101:8080',
+  );
 
   final Dio _dio = Dio(
     BaseOptions(
