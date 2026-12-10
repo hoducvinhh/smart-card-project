@@ -35,7 +35,7 @@ class _PinVerifyScreenState extends State<PinVerifyScreen> {
     }
   }
 
-  Future<void> _checkStatus() async {
+  Future<void> _checkStatus({bool clearError = true}) async {
     final uid = _cardUidController.text.trim();
     if (uid.isEmpty) {
       setState(() => _errorMessage = 'Vui lòng nhập mã Card UID.');
@@ -44,7 +44,9 @@ class _PinVerifyScreenState extends State<PinVerifyScreen> {
 
     setState(() {
       _checkingStatus = true;
-      _errorMessage = null;
+      if (clearError) {
+        _errorMessage = null;
+      }
     });
 
     try {
@@ -96,7 +98,10 @@ class _PinVerifyScreenState extends State<PinVerifyScreen> {
     } on MobileApiException catch (e) {
       if (!mounted) return;
       setState(() => _errorMessage = e.message);
-      await _checkStatus();
+      await _checkStatus(clearError: false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage = 'Lỗi không xác định: $e');
     } finally {
       if (mounted) setState(() => _verifying = false);
     }
